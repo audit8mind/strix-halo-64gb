@@ -1,0 +1,307 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 51eab6206aa443e004c33657f9fadc5384c0caf6..5b0f31c0c64a429363255b205c9203024091ad62 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## Unreleased
+ 
++- `NEMOCHONK_EMBED=file` no longer needs `NEMOCHONK_MTP=0`. With the MTP layer the drafter reads its embedding rows from the mapped checkpoint as passes do: the rows of the tail and of the pending token are copied before the first draft, and each further draft and the evaluating pass wait for the stream first, because the token drafted before them is only known on the device until then (2 waits per step with 2 drafts). The kernels are unchanged; `k_mtp_in` gets the gathered rows and a running index instead of the device table and the ids. `Engine::host_costs()` reports rows copied, waits and their host time. Compiled for gfx1151, not yet run: speed and bit-identity against the device table are open. `tests/variant_probe` takes a fifth argument, the number of drafts, and then writes a drafted generation as rows of kind `draft`; `tests/compare_probe.py` compares them.
+ - `NEMOCHONK_EMBED=file` (with `NEMOCHONK_MTP=0`) keeps the token embeddings in the mapped checkpoint and leaves 1.5 GiB of device memory free. Each pass copies the rows of its tokens (6,144 bytes each) into pinned memory, and the unchanged embedding kernel reads them there, so the values are the same as from the device table. What a pass costs in page faults and disk reads is not measured yet; `Engine::embed_file()` and `embed_rows()` expose the mapped range and the rows copied for that.
+ - `NEMOCHONK_MTP=0` leaves the MTP layer out, for hosts where its memory decides whether the model fits. The engine then loads no drafter weights (1.72 GiB) and no 4-bit draft head (0.45 GiB), gives a session 8 attention layers of rows instead of 9 (1,156 bytes less per context position) and runs no drafter pass over the prompt. Computed from the allocations, not measured. `gufo serve` needs `--speculative off` with it and refuses to draft; its prompt-cache state gets its own identity (`nemochonk-state-v1-nomtp`), since the row layout differs. Unset, empty or `1` loads everything as before, so default outputs are unchanged.
+ - `NEMOCHONK_CHUNK` sets the prompt chunk for `gufo serve` too (it was a constant of 2,048 there; the test tool already read it). Unset or empty keeps 2,048; a whole number from 1 to 8,192 is taken, anything else stops the engine with an error. A smaller chunk needs less scratch memory: 668 MiB at 2,048, 245 MiB at 512 and 174 MiB at 256, computed for `--context 32768`. Its effect on prefill speed is not measured. `tests/options_test.cpp` covers the parsing.
+diff --git a/README.md b/README.md
+index 0067e5a300dd3509d1ac5dfe4bb6cf994691d0c1..c3644dd34ee366364bca986e8d6ae436eca31df8 100644
+--- a/README.md
++++ b/README.md
+@@ -95,7 +95,9 @@ NEMOCHONK_MTP=0 build/gufo serve llm --model /path/to/NemoChonk-Nano-95B-A7B-Pre
+ 
+ ### Token embeddings from the file (opt-in)
+ 
+-`NEMOCHONK_EMBED=file`, together with `NEMOCHONK_MTP=0`, keeps the 1.5 GiB embedding table in the mapped checkpoint. A pass copies the rows of its tokens into pinned memory and the embedding kernel reads them there; the rows are copied unchanged. Rows that were read stay in the page cache, which the kernel can reclaim. Page faults, disk reads and how much of the table stays resident are not measured yet.
++`NEMOCHONK_EMBED=file` keeps the 1.5 GiB embedding table in the mapped checkpoint. A pass copies the rows of its tokens into pinned memory and the embedding kernel reads them there; the rows are copied unchanged. Rows that were read stay in the page cache, which the kernel can reclaim.
++
++It works with the MTP layer too (branch `halo64-mtpfile`, built but not yet run on a GPU). The drafter then gets its rows the same way. A token the drafter has just proposed is only known on the device, so `Verify` waits for the stream before each further draft and once more before the pass that evaluates the drafts: with 2 drafts that is 2 waits per step, with 3 drafts 3. `Engine::host_costs()` counts the rows copied, those waits and the host time of each; `tests/variant_probe` prints them. What the waits cost in tokens per second, and whether drafted text and logits equal those of the device table, is not measured yet: `variant_probe DIR PROMPTS OUT GEN DRAFTS` writes rows of kind `draft` for exactly that comparison.
+ 
+ ### Smaller prompt chunks
+ 
+diff --git a/src/engine.hip b/src/engine.hip
+index 327c8a58ea3ba77cc022edee7d0f9b53d827b1a6..adac9196ee75d96d3e1aeec0328b4d54c0988243 100644
+--- a/src/engine.hip
++++ b/src/engine.hip
+@@ -102,6 +102,10 @@ struct Engine::Impl {
+   int layers() const { return NMQA + (mtp ? 1 : 0); }   // attention layers with rows in a session
+   // NEMOCHONK_EMBED=file: the embeddings stay in the mapped checkpoint (files, embed_host); a pass gathers its rows into erows.
+   bool embed_file{EmbedFileFromEnv(std::getenv("NEMOCHONK_EMBED"))}; std::unique_ptr<Files> files; const u16 *embed_host{}; u16 *erows{}; int *iota{}; std::size_t embed_rows{0};
++  // With the MTP layer too, the drafter's rows go to drows: at most MAXROWS (the tail, the tail and the pending token, or one drafted
++  // token). A drafted token is only known to the host once the stream has run, so Verify waits for it before each further draft and
++  // before the pass that evaluates the drafts. The counters are what that costs on the host: rows, waits and time (page faults included).
++  u16 *drows{}; std::size_t draft_rows{0}, draft_syncs{0}; double copy_ms{0}, draft_copy_ms{0}, draft_wait_ms{0};
+   bool profile{std::getenv("NEMOCHONK_PROFILE") != nullptr}; std::map<std::string, std::pair<double, int>> times; std::chrono::steady_clock::time_point last;
+ 
+   template <class T> T *Device(std::size_t n) { void *p{}; Check(hipMalloc(&p, n * sizeof(T)), "device memory"); device.push_back(p); bytes += n * sizeof(T); return static_cast<T *>(p); }
+@@ -223,7 +227,7 @@ struct Engine::Impl {
+     gcount = Device<int>(NE); gstart = Device<int>(NE); glist = Device<int>(places); gblocks = Device<int4>(NE + pairs / 16 + 1); gn = Device<int>(1);
+     qi = Device<u8>(C * IH * ID); qw = Device<float>(C * IH); scores = Device<float>(sub * ctx); idx = Device<int>(sub * SEL); cnt = Device<int>(sub); probs = Device<float>(std::max(sub * SEL * QH, (std::size_t)MAXROWS * MAX_SPLITS * PART));
+     logits = Device<float>((std::size_t)MAXROWS * VOCAB); host_logits = Pinned<float>((std::size_t)MAXROWS * VOCAB); pid = Pinned<int>(C + MAXROWS); vid = Pinned<int>(MAXROWS);
+-    if (embed_file) { erows = Pinned<u16>(C * D); iota = Pinned<int>(C); for (std::size_t i = 0; i < C; ++i) iota[i] = (int)i; }
++    if (embed_file) { erows = Pinned<u16>(C * D); iota = Pinned<int>(C); for (std::size_t i = 0; i < C; ++i) iota[i] = (int)i; if (mtp) drows = Pinned<u16>((std::size_t)MAXROWS * D); }
+   }
+ 
+   // ---- Forward ----
+@@ -274,12 +278,24 @@ struct Engine::Impl {
+     k_expert_sum<<<dim3(LAT / 256, T), 256, 0, q>>>(y, wt, r); Mat<1, 1, 0>(m.up, r, LAT, U0, D, false, T); Mark("experts out");
+     Mat<0, 0, 1>(m.w1, F, D, W, EH, false, T); Mat<0, 0, 0>(m.w2, W, EH, U1, D, false, T); Mark("shared experts");
+   }
++  // NEMOCHONK_EMBED=file: copies the embedding rows of n tokens from the mapped checkpoint to `rows`; returns the milliseconds it took.
++  double Gather(u16 *rows, const int *tokens, int n) {
++    const auto t0 = std::chrono::steady_clock::now();
++    for (int t = 0; t < n; ++t) { if ((unsigned)tokens[t] >= (unsigned)VOCAB) throw std::invalid_argument("nemochonk: token id out of range"); std::memcpy(rows + (std::size_t)t * D, embed_host + (std::size_t)tokens[t] * D, D * 2); }
++    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++  }
++  // The drafter's rows for n tokens the host knows. Nothing queued may still read drows: the callers have waited for the stream.
++  const u16 *DraftRows(const int *tokens, int n) {
++    if (n > MAXROWS) throw std::logic_error("nemochonk: too many drafter rows");
++    draft_copy_ms += Gather(drows, tokens, n); draft_rows += n; return drows;
++  }
++  // Waits until the drafted token is in vid (and drows is free again).
++  void DraftWait() { const auto t0 = std::chrono::steady_clock::now(); Sync(); draft_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); ++draft_syncs; }
+   // T tokens at p0: hidden states (after the final norm) to `hidden`.
+   void Run(Session &s, const int *tokens, int T, int p0, u16 *hidden) {
+     const Read none{}; const Write keep{}; readout.out = hidden; last = std::chrono::steady_clock::now();
+     if (embed_file) {   // the callers wait for the stream before the next pass, so erows is free again by then
+-      for (int t = 0; t < T; ++t) { if ((unsigned)tokens[t] >= (unsigned)VOCAB) throw std::invalid_argument("nemochonk: token id out of range"); std::memcpy(erows + (std::size_t)t * D, embed_host + (std::size_t)tokens[t] * D, D * 2); }
+-      embed_rows += T; k_embed<<<T, 256, 0, q>>>(erows, iota, S);
++      copy_ms += Gather(erows, tokens, T); embed_rows += T; k_embed<<<T, 256, 0, q>>>(erows, iota, S);
+     } else k_embed<<<T, 256, 0, q>>>(embed, tokens, S);
+     Mark("embed"); Residual(nullptr, nullptr, keep, blocks[0].mix, blocks[0].shortcut, T);
+     for (std::size_t i = 0; i < blocks.size(); ++i) {
+@@ -292,10 +308,11 @@ struct Engine::Impl {
+     }
+   }
+   // The drafter on tokens at positions first..first + n - 1, h: the hidden state of position first - 1. Stores its keys; with `draft`
+-  // also gives the hidden states MH and writes the most likely next token.
+-  void Drafter(Session &s, const int *tokens, int n, int first, const u16 *h, int *draft) {
++  // also gives the hidden states MH and writes the most likely next token. The embedding of token t is at table + tokens[t] * D: the
++  // device table with the ids, or rows gathered on the host with iota.
++  void Drafter(Session &s, const u16 *table, const int *tokens, int n, int first, const u16 *h, int *draft) {
+     const Mqa &a = mqa[NMQA]; const Read none{}; const Write set{{0, 0, 0}, {1, 0, 0}}, add{{1, 1, 1}, {1, 0, 0}}; u16 *kv = s.kv[NMQA] + 2 * HD; u8 *ik = s.ik[NMQA] + ID; float *is = s.is[NMQA] + 1; const int p0 = first - 1;
+-    k_mtp_in<<<n, 256, 0, q>>>(embed, tokens, h, we, wh, M, EPS); Mat<0, 0, 0>(eagle, M, 2 * D, U0, D, false, n); k_residual<<<n, 256, 0, q>>>(S, U0, nullptr, set, mtp_mix, mtp_shortcut, EPS); Mark("draft in");
++    k_mtp_in<<<n, 256, 0, q>>>(table, tokens, h, we, wh, M, EPS); Mat<0, 0, 0>(eagle, M, 2 * D, U0, D, false, n); k_residual<<<n, 256, 0, q>>>(S, U0, nullptr, set, mtp_mix, mtp_shortcut, EPS); Mark("draft in");
+     if (!draft) { Mat<0, 0, 0>(Rows(a.proj, PK, PIW - PK), A, D, G32 + PK, PN, true, n); StoreKeys(a, kv, ik, is, n, p0, false); Mark("draft keys"); return; }
+     RunMqa(a, kv, ik, is, n, p0); Residual(U0, nullptr, add, mtp_pre, none, n); RunMoe(moe.back(), n); Residual(U0, U1, add, mtp_out, none, n);
+     k_matvec4<<<VOCAB / 32, 256, 0, q>>>(MH + (i64)(n - 1) * D, head4, logits); k_argmax<<<1, 256, 0, q>>>(logits, draft); Mark("draft head");
+@@ -309,7 +326,6 @@ struct Engine::Impl {
+ 
+ Engine::Engine(const std::string &dir, int context, int chunk) : impl_(std::make_unique<Impl>()) {
+   auto &m = *impl_; m.ctx = (context + KEYS - 1) / KEYS * KEYS; m.chunk = std::max(chunk, MAXROWS + 1);
+-  if (m.embed_file && m.mtp) throw std::runtime_error("nemochonk: NEMOCHONK_EMBED=file needs NEMOCHONK_MTP=0 (the drafter reads the device table)");
+   Check(hipStreamCreate(&m.q), "stream");
+   m.Scratch(); const std::size_t scratch = m.bytes; m.LoadModel(dir); m.weights = m.bytes - scratch;
+ }
+@@ -326,6 +342,7 @@ std::size_t Engine::scratch_bytes() const { return impl_->bytes - impl_->weights
+ bool Engine::mtp() const { return impl_->mtp; }
+ HostRange Engine::embed_file() const { return {impl_->embed_host, impl_->embed_host ? (std::size_t)VOCAB * D * 2 : 0}; }
+ std::size_t Engine::embed_rows() const { return impl_->embed_rows; }
++HostCosts Engine::host_costs() const { const auto &m = *impl_; return {m.embed_rows, m.draft_rows, m.draft_syncs, m.copy_ms, m.draft_copy_ms, m.draft_wait_ms}; }
+ 
+ namespace {
+ constexpr std::size_t GdpBytes = (std::size_t)GH * VD * KD * 4, RingBytes = (std::size_t)NGDP * RING * QKV * 2;
+@@ -347,10 +364,11 @@ void Engine::Append(Session *s, std::span<const std::int32_t> tokens, Logits *lo
+   auto &m = *impl_; const int T = tokens.size(), P = s->pos;
+   if (T < 1 || T > m.chunk || P + T > m.ctx) throw std::invalid_argument("nemochonk: bad token count");
+   int *ids = m.pid + s->tail.size(); std::copy(s->tail.begin(), s->tail.end(), m.pid); std::copy(tokens.begin(), tokens.end(), ids);
+-  if (m.mtp && !s->tail.empty()) m.Drafter(*s, m.pid, s->tail.size(), s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), nullptr);
++  const bool file = m.embed_file;
++  if (m.mtp && !s->tail.empty()) m.Drafter(*s, file ? m.DraftRows(m.pid, s->tail.size()) : m.embed, file ? m.iota : m.pid, s->tail.size(), s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), nullptr);
+   if (P > 0) Check(hipMemcpyDtoDAsync(m.H, const_cast<u16 *>(m.HiddenAt(*s, P - 1)), D * 2, m.q), "copy");
+   m.Run(*s, ids, T, P, m.H + D);
+-  const int first = std::max(P, 1), n = P + T - first; if (m.mtp && n > 0) m.Drafter(*s, ids + (first - P), n, first, m.H + (i64)(first - P) * D, nullptr);
++  const int first = std::max(P, 1), n = P + T - first; if (m.mtp && n > 0) m.Drafter(*s, file ? m.erows + (i64)(first - P) * D : m.embed, file ? m.iota : ids + (first - P), n, first, m.H + (i64)(first - P) * D, nullptr);   // file: the rows Run has just gathered
+   Check(hipMemcpyDtoDAsync(s->hid, m.H + (i64)T * D, D * 2, m.q), "copy");
+   s->pos = s->mtp_pos = P + T; s->hid_base = P + T - 1; s->tail.clear();
+   if (each) for (int i = 0; i < T; i += MAXROWS) { const int k = std::min(MAXROWS, T - i); m.Head(m.H + (i64)(i + 1) * D, k, nullptr); for (int j = 0; j < k; ++j) each(i + j, m.host_logits + (std::size_t)j * VOCAB); }
+@@ -361,8 +379,13 @@ std::vector<std::int32_t> Engine::Verify(Session *s, std::int32_t pending, int d
+   if (!m.mtp) throw std::logic_error("nemochonk: no drafts without the MTP layer (NEMOCHONK_MTP=0)");
+   if (P < 1 || drafts < 1 || drafts > kMaxDrafts || P + 1 + drafts > m.ctx) throw std::invalid_argument("nemochonk: bad draft count");
+   m.last = std::chrono::steady_clock::now(); std::copy(s->tail.begin(), s->tail.end(), m.pid); m.pid[s->tail.size()] = pending; m.vid[0] = pending; const int n = s->tail.size() + 1;
+-  m.Drafter(*s, m.pid, n, s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), m.vid + 1);
+-  for (int i = 2; i <= drafts; ++i) m.Drafter(*s, m.vid + i - 1, 1, P + i - 1, m.MH + (i == 2 ? (i64)(n - 1) * D : 0), m.vid + i);
++  const bool file = m.embed_file;   // then a drafted token has to reach the host before its row can be fetched
++  m.Drafter(*s, file ? m.DraftRows(m.pid, n) : m.embed, file ? m.iota : m.pid, n, s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), m.vid + 1);
++  for (int i = 2; i <= drafts; ++i) {
++    if (file) m.DraftWait();
++    m.Drafter(*s, file ? m.DraftRows(m.vid + i - 1, 1) : m.embed, file ? m.iota : m.vid + i - 1, 1, P + i - 1, m.MH + (i == 2 ? (i64)(n - 1) * D : 0), m.vid + i);
++  }
++  if (file) m.DraftWait();   // Run copies the rows of the drafted tokens on the host
+   m.Run(*s, m.vid, drafts + 1, P, s->hid); s->hid_base = P; m.Head(s->hid, drafts + 1, logits);
+   s->drafted.assign(m.vid + 1, m.vid + 1 + drafts); return s->drafted;
+ }
+diff --git a/src/engine.hpp b/src/engine.hpp
+index e9238a93b03839d0ec50dd357c7229f13b177b26..8cb6ff77da01a1f18d3dfc78c7537539e0928052 100644
+--- a/src/engine.hpp
++++ b/src/engine.hpp
+@@ -15,6 +15,7 @@ namespace gufo::models::nemochonk {
+ 
+ // Mixers: M gated DeltaProduct, * sparse MQA. Feed-forward: E latent mixture of experts, - dense.
+ inline constexpr std::string_view kLayerPattern = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
++#define NEMOCHONK_HAS_HOST_COSTS 1   // NEMOCHONK_EMBED=file together with the MTP layer, and Engine::host_costs(): tests ask
+ #define NEMOCHONK_HAS_OPTIONS 1   // NEMOCHONK_MTP, NEMOCHONK_EMBED and Engine::embed_file(): tests/variant_probe.cpp asks
+ inline constexpr int kMaxDrafts = 3;   // the depth the MTP layer was trained for
+ inline constexpr int kServeDrafts = 2;  // fastest at 128-12000 tokens of context in the 2026-12-17 bench (3 drafts was 1-7% slower)
+@@ -40,7 +41,9 @@ inline bool MtpFromEnv(const char *value) {
+ 
+ // NEMOCHONK_EMBED: unset, empty or "device" uploads the token embeddings (default, 1.5 GiB of device memory). "file" leaves them in
+ // the mapped checkpoint: a pass copies the rows of its tokens into pinned memory and the embedding kernel reads them there. The rows
+-// are copied unchanged, so outputs are the same. It needs NEMOCHONK_MTP=0. Anything else throws std::runtime_error.
++// are copied unchanged, so outputs are the same. With the MTP layer the drafter gets its rows the same way; a drafted token then
++// has to reach the host before the next draft and before the evaluating pass, so Verify waits for the stream once per draft.
++// Anything else throws std::runtime_error.
+ inline bool EmbedFileFromEnv(const char *value) {
+   const std::string_view v = value ? value : "";
+   if (v.empty() || v == "device") return false;
+@@ -61,6 +64,8 @@ inline int ChunkFromEnv(const char *value, int fallback) {
+ struct Session;
+ struct Memory { void *device; std::size_t bytes; };
+ struct HostRange { const void *data; std::size_t bytes; };
++// NEMOCHONK_EMBED=file: rows copied for passes and for the drafter, the waits Verify added, and the host time of each (ms).
++struct HostCosts { std::size_t rows, draft_rows, draft_syncs; double copy_ms, draft_copy_ms, draft_wait_ms; };
+ 
+ class Engine {
+  public:
+@@ -72,7 +77,7 @@ class Engine {
+   bool mtp() const;   // false with NEMOCHONK_MTP=0: sessions then have no drafter rows, and their cached rows another layout
+   // With NEMOCHONK_EMBED=file: the mapped embedding table and the rows copied from it so far (for page-cache measurements);
+   // {nullptr, 0} and 0 otherwise.
+-  HostRange embed_file() const; std::size_t embed_rows() const;
++  HostRange embed_file() const; std::size_t embed_rows() const; HostCosts host_costs() const;
+   std::size_t weight_bytes() const; std::size_t scratch_bytes() const; std::size_t session_bytes() const;
+ 
+   Session *Create(); void Destroy(Session *);
+diff --git a/tests/compare_probe.py b/tests/compare_probe.py
+index fa2981045baf8b71aa1abc631fada7640185e279..cc022b5c67f9f8f09effcd04bb2c633d3a1d645d 100755
+--- a/tests/compare_probe.py
++++ b/tests/compare_probe.py
+@@ -3,7 +3,7 @@
+ 
+ Per prompt it reports how many logit rows are bit for bit the same, where the most likely token differs, the largest differences
+ of the top logit, of the log-sum-exp and of the log-probabilities of tokens both runs have among their 20 most likely, whether
+-the greedy tokens agree, and, for the rows kept whole, the largest and the mean absolute difference over the vocabulary.
++the greedy tokens agree (also the drafted ones, when both runs drafted), and, for the rows kept whole, the largest and the mean absolute difference over the vocabulary.
+ Exit status 0 when every row is bit-identical, 1 otherwise. Standard library only."""
+ import array, collections, json, sys
+ 
+@@ -79,6 +79,16 @@ def main(a, b):
+         if name in gb:
+             same = next((i for i, (p, q) in enumerate(zip(ga[name], gb[name])) if p != q), min(len(ga[name]), len(gb[name])))
+             print(f'greedy {name}: {same} of {len(ga[name])} tokens the same' + ('' if same == len(ga[name]) else f' (first difference at generated token {same})'))
++    da = {p['name']: p.get('drafted') or [] for p in ja['prompts']}
++    db = {p['name']: p.get('drafted') or [] for p in jb['prompts']}
++    for name in da:
++        if da[name] and db.get(name):
++            same = next((i for i, (p, q) in enumerate(zip(da[name], db[name])) if p != q), min(len(da[name]), len(db[name])))
++            print(f'drafted {name}: {same} of {len(da[name])} tokens the same' + ('' if same == len(da[name]) else f' (first difference at generated token {same})'))
++    for tag, j in (('A', ja), ('B', jb)):
++        if j.get('host_costs'):
++            c = j['host_costs']
++            print(f"{tag} host costs: {c['rows']} rows copied in {c['copy_ms']:.1f} ms; drafter {c['draft_rows']} rows in {c['draft_copy_ms']:.1f} ms, {c['draft_syncs']} waits in {c['draft_wait_ms']:.1f} ms")
+     print('verdict:', 'every row bit-identical' if all_same else 'rows differ')
+     return 0 if all_same else 1
+ 
+diff --git a/tests/variant_probe.cpp b/tests/variant_probe.cpp
+index 4aace04b8fb835cdb0792a039f2cf5bb2b534866..81ab1b45eae179e77a10c52897c0c8bc3b2e3019 100644
+--- a/tests/variant_probe.cpp
++++ b/tests/variant_probe.cpp
+@@ -1,10 +1,13 @@
+-// variant_probe DIR PROMPTS OUT [GEN]: runs each prompt ("name id id ...") through the engine and writes what two builds, or two
++// variant_probe DIR PROMPTS OUT [GEN [DRAFTS]]: runs each prompt ("name id id ...") through the engine and writes what two builds, or two
+ // option sets, of this engine can be compared by:
+ //   OUT.rows.tsv   a line per position: the most likely token, its logit, the log-sum-exp and a hash of the whole logit row;
+ //   OUT.top.jsonl  per position the 20 most likely tokens with their log-probabilities;
+ //   OUT.f32        whole logit rows, raw float32: the last KEEP prompt positions and every generated token;
+ //   OUT.json       sizes, memory before and after loading, times and counters.
+ // After a prompt it generates GEN greedy tokens (default 32), one at a time and without drafts, so every build can do it.
++// With DRAFTS (1 to 3, default 0: skipped) it then reads the prompt again and generates the same number of tokens through
++// Verify/Commit with that many drafts per step: rows of kind "draft", comparable between builds like the others, and in the
++// summary the tokens, steps, accepted drafts and whether the text equals the undrafted one. Needs the MTP layer.
+ // It uses only what the engine offered at upstream 5d2322a, so it builds against that tree as well as against this branch.
+ // NEMOCHONK_CONTEXT (default 4096) and NEMOCHONK_CHUNK (default 256) set the engine; NEMOCHONK_KEEP (default 4) the rows kept whole.
+ #include <sys/mman.h>
+@@ -67,9 +70,9 @@ static long long Resident(const void *data, std::size_t bytes) {
+ }
+ 
+ int main(int argc, char **argv) try {
+-  if (argc < 4) { std::fprintf(stderr, "usage: variant_probe DIR PROMPTS OUT [GEN]\n"); return 2; }
++  if (argc < 4) { std::fprintf(stderr, "usage: variant_probe DIR PROMPTS OUT [GEN [DRAFTS]]\n"); return 2; }
+   std::setvbuf(stdout, nullptr, _IOLBF, 0);
+-  const int context = EnvInt("NEMOCHONK_CONTEXT", 4096), chunk = EnvInt("NEMOCHONK_CHUNK", 256), keep = EnvInt("NEMOCHONK_KEEP", 4), gen = argc > 4 ? std::atoi(argv[4]) : 32;
++  const int context = EnvInt("NEMOCHONK_CONTEXT", 4096), chunk = EnvInt("NEMOCHONK_CHUNK", 256), keep = EnvInt("NEMOCHONK_KEEP", 4), gen = argc > 4 ? std::atoi(argv[4]) : 32, drafts = argc > 5 ? std::atoi(argv[5]) : 0;
+   const std::string out = argv[3]; const Host before = Sample(); auto t0 = Clock::now();
+   Engine e(argv[1], context, chunk); const double load_ms = Ms(t0); const Host loaded = Sample(); const int V = e.vocab();
+   Session *s = e.Create(); const Host session = Sample();
+@@ -80,7 +83,7 @@ int main(int argc, char **argv) try {
+ #endif
+   std::ofstream rows(out + ".rows.tsv"), top(out + ".top.jsonl"), raw(out + ".f32", std::ios::binary), summary(out + ".json"); long long raw_at = 0;
+   rows << "prompt\tkind\tposition\ttoken\targmax\ttop_logit\tlogsumexp\thash\traw_offset\n";
+-  summary << "{\"context\": " << e.context() << ", \"chunk\": " << e.chunk() << ", \"vocab\": " << V << ", \"gen\": " << gen << ", \"keep\": " << keep
++  summary << "{\"context\": " << e.context() << ", \"chunk\": " << e.chunk() << ", \"vocab\": " << V << ", \"gen\": " << gen << ", \"drafts\": " << drafts << ", \"keep\": " << keep
+           << ", \"weight_bytes\": " << e.weight_bytes() << ", \"scratch_bytes\": " << e.scratch_bytes() << ", \"session_bytes\": " << e.session_bytes()
+           << ", \"load_ms\": " << load_ms << ", \"embed_table_bytes\": " << table_bytes << ", \"embed_table_resident_pages_after_load\": " << Resident(table, table_bytes)
+           << ", " << Json("before", before) << ", " << Json("loaded", loaded) << ", " << Json("with_session", session) << ", \"prompts\": [";
+@@ -100,7 +103,7 @@ int main(int argc, char **argv) try {
+   while (std::getline(in, line)) {
+     std::istringstream is(line); std::string name; is >> name; std::vector<int> ids; for (int i; is >> i;) ids.push_back(i);
+     if (name.empty() || ids.empty()) continue;
+-    if ((int)ids.size() + gen > e.context()) { std::printf("%s: %zu tokens do not fit the context with %d generated, skipped\n", name.c_str(), ids.size(), gen); continue; }
++    if ((int)ids.size() + gen + 4 > e.context()) { std::printf("%s: %zu tokens do not fit the context with %d generated, skipped\n", name.c_str(), ids.size(), gen); continue; }
+     const int N = ids.size(); const Host h0 = Sample(); const long long res0 = Resident(table, table_bytes); Engine::Logits l; e.Reset(s); t0 = Clock::now();
+     for (int o = 0; o < N; o += e.chunk()) {
+       const int n = std::min(e.chunk(), N - o);
+@@ -109,10 +112,32 @@ int main(int argc, char **argv) try {
+     const double prompt_ms = Ms(t0); const Host h1 = Sample(); std::vector<int> made; int next = (int)(std::max_element(l.begin(), l.end()) - l.begin()); t0 = Clock::now();
+     for (int i = 0; i < gen; ++i) { made.push_back(next); const int t[1] = {next}; e.Append(s, t, &l); next = record(name, "gen", N + i, t[0], l.data(), true); }
+     const double gen_ms = Ms(t0); const Host h2 = Sample();
++    // The same text again with drafts: row k of a Verify holds the logits after the pending token (k = 0) or after draft k.
++    std::vector<int> drafted; double draft_ms = 0; int steps = 0, accepted = 0, same = 0;
++    if (drafts > 0) {
++      Engine::Logits dl; e.Reset(s);
++      for (int o = 0; o < N; o += e.chunk()) e.Append(s, std::span<const int>(ids).subspan(o, std::min(e.chunk(), N - o)), &dl);
++      int pending = (int)(std::max_element(dl.begin(), dl.end()) - dl.begin()), at = N; t0 = Clock::now();
++      while ((int)drafted.size() < gen) {
++        const auto d = e.Verify(s, pending, drafts, &dl); ++steps; int k = 0, token = pending;
++        while (true) {
++          drafted.push_back(token); const int best = record(name, "draft", at + k, token, dl.data() + (std::size_t)k * V, true);
++          if (k < (int)d.size() && d[k] == best && (int)drafted.size() < gen) { token = best; ++k; } else { pending = best; break; }
++        }
++        e.Commit(s, k); accepted += k; at += k + 1;
++      }
++      draft_ms = Ms(t0); while (same < gen && drafted[same] == made[same]) ++same;
++      std::printf("%s: with %d drafts %d generated in %.0f ms (%.1f tok/s), %d steps, %d drafts accepted, same text as without drafts for %d/%d\n", name.c_str(), drafts, gen, draft_ms, gen / draft_ms * 1e3, steps, accepted, same, gen);
++    }
++    const Host h3 = Sample();
+     std::printf("%s: %d tokens in %.0f ms (%.0f tok/s, with a head pass per 4 positions); %d generated in %.0f ms (%.1f tok/s)\n", name.c_str(), N, prompt_ms, N / prompt_ms * 1e3, gen, gen_ms, gen / gen_ms * 1e3);
+     summary << (first ? "" : ", ") << "{\"name\": \"" << name << "\", \"tokens\": " << N << ", \"prompt_ms\": " << prompt_ms << ", \"gen_ms\": " << gen_ms << ", \"generated\": [";
+     for (std::size_t i = 0; i < made.size(); ++i) summary << (i ? ", " : "") << made[i];
+-    summary << "], \"embed_table_resident_pages_before\": " << res0 << ", \"embed_table_resident_pages_after\": " << Resident(table, table_bytes)
++    summary << "], \"drafted\": [";
++    for (std::size_t i = 0; i < drafted.size(); ++i) summary << (i ? ", " : "") << drafted[i];
++    summary << "], \"draft_ms\": " << draft_ms << ", \"draft_steps\": " << steps << ", \"drafts_accepted\": " << accepted << ", \"draft_same_as_plain\": " << same
++            << ", " << Json("after_drafts", h3);
++    summary << ", \"embed_table_resident_pages_before\": " << res0 << ", \"embed_table_resident_pages_after\": " << Resident(table, table_bytes)
+             << ", " << Json("before", h0) << ", " << Json("after_prompt", h1) << ", " << Json("after_gen", h2) << "}";
+     first = false;
+   }
+@@ -120,6 +145,12 @@ int main(int argc, char **argv) try {
+ #ifdef NEMOCHONK_HAS_OPTIONS
+   gathered = e.embed_rows();
+ #endif
+-  summary << "], \"embed_rows_copied\": " << gathered << ", " << Json("end", Sample()) << "}\n";
++  summary << "], \"embed_rows_copied\": " << gathered;
++#ifdef NEMOCHONK_HAS_HOST_COSTS
++  { const HostCosts c = e.host_costs(); char b[256];
++    std::snprintf(b, sizeof b, ", \"host_costs\": {\"rows\": %zu, \"draft_rows\": %zu, \"draft_syncs\": %zu, \"copy_ms\": %.3f, \"draft_copy_ms\": %.3f, \"draft_wait_ms\": %.3f}", c.rows, c.draft_rows, c.draft_syncs, c.copy_ms, c.draft_copy_ms, c.draft_wait_ms); summary << b;
++    std::printf("host costs: %zu rows copied in %.1f ms; drafter %zu rows in %.1f ms, %zu waits in %.1f ms\n", c.rows, c.copy_ms, c.draft_rows, c.draft_copy_ms, c.draft_syncs, c.draft_wait_ms); }
++#endif
++  summary << ", " << Json("end", Sample()) << "}\n";
+   e.Destroy(s); return 0;
+ } catch (const std::exception &x) { std::fprintf(stderr, "%s\n", x.what()); return 1; }

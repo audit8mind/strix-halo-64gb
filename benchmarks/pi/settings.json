@@ -1,0 +1,7 @@
+{
+  "defaultProvider": "halo",
+  "defaultModel": "nemochonk-nano-128k",
+  "defaultThinkingLevel": "low",
+  "defaultTools": ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"],
+  "compaction": {"enabled": true}
+}

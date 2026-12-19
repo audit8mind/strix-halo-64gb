@@ -1,0 +1,23 @@
+# Private local inputs and run output
+.local/
+private/
+artifacts/
+runs/
+.env
+.env.*
+*.pem
+*.key
+*.log
+*.jsonl
+*.sqlite*
+*.gguf
+*.safetensors
+*.bin
+__pycache__/
+.venv/
+*.pyc
+*.part
+*.split-part
+*.tar.gz
+*.bf16
+*.csv

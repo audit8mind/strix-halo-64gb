@@ -1,0 +1,34 @@
+# Verification, 19 December 2026
+
+The measurements predate this reconstruction. The checks below used the original 64 GB
+machine and local artefacts. The active server stayed running. No new inference requests
+were sent to it.
+
+| Checked | Evidence |
+| --- | --- |
+| Nano model | Rehashed the installed safetensors, index, tokenizer, parameters, model card and licence. Matched the LFS files to revision `734979e`. |
+| Nano source | Replayed each diff against the archived upstream inputs. The final tree matched both the selected source and the copy passed to CMake. The earlier tree matched the non-MTP build. |
+| Nano binary | Built Gufo from an empty build directory in the pinned image, without network or GPU access. The result matched the running executable byte for byte. Rebuilt the earlier extension using the same Gufo build objects and matched its saved binary too. |
+| Tool calls | Both builds passed the CPU option and JSON constraint tests. The historical 128K run included a successful mock tool call and result. |
+| Nano lookup | Regenerated both prompt sections from Gufo docs and checked SHA-256. Matched the HTTP records to server requests and memory samples. |
+| Pi | Checked the model IDs, low/high requests, output cap and ten tool definitions against a local stub with Pi 1.10.0. Regraded the original InferDeck checkout and both MTP solutions. Scores were 2/4, 3/4 and 4/4. |
+| Qwen | Checked image IDs, Gufo help, service definitions, the earlier process maps, model hashes and the single-producer startup journal. The later saved configuration uses two 384K slots. The BF16 split and the original table were checked by reversing the three field changes in memory. |
+| Performance | Recomputed the replay rates, storage windows, prefix counts and review timings from recorded data. |
+
+The offline tests passed on Windows and Linux. All nine generated commands reached
+the correct binary's help in isolated containers using placeholder mounts with no GPU devices.
+This checks paths and option names. The 192K lookup prompt SHA-256 is
+`081f79b489dc8415b698ea0675cde3e631f8aeadd8f9a8d4c1990707ce5530a5`.
+
+## What remains open
+
+- Fresh GPU trials from these launchers, sustained 192K stability, cold checkpoint recovery
+  and a second machine. The source archives and images were already available locally.
+  Future availability of the pinned registry objects is not guaranteed.
+- The original Qwen prompt and 192K review contain local context. Only the separate
+  four-code lookup and Pi coding task have their original inputs here.
+- Four simultaneous real sessions with Q8_0 and the same cache pressure as BF16.
+  The four-client Q8_0 trials used synthetic loads. The BF16 screenshot has no matched
+  counter interval. No second-drive comparison was made.
+- The 256K Nano trial used MTP off. No 256K MTP result is claimed.
+  The 192K tests do not establish an optimal chunk size or a maximum context.

@@ -1,0 +1,215 @@
+{
+  "scope": "Observed inputs. Tree hashes use scripts/tree_hash.py.",
+  "gufo_nano": {
+    "repository": "https://github.com/gufo-org/gufo",
+    "commit": "4b866ba6c57a04895e23dd10a449fb7618edc2fb",
+    "archive": "gufo-4b866ba6c57a04895e23dd10a449fb7618edc2fb.tar.gz",
+    "sha256": "e3e452ba228d8e876eb353ef1d56fe9eddfe8b83840febe78f300ffdac79072e",
+    "before": "8508293864665251308de751bae03ee2ccecf5320ccadba73e20d4f057988a66",
+    "after": "f9a0c34dc93d141178e1cbf4fcd1e7677d6cdf757055bf8fbcb5742d69f04af2",
+    "url": "https://codeload.github.com/gufo-org/gufo/tar.gz/4b866ba6c57a04895e23dd10a449fb7618edc2fb"
+  },
+  "extension_nano": {
+    "repository": "https://github.com/lucasmcoleman/nemochonk-gufo-extension",
+    "commit": "5d2322a5541a0309a7679d1348c22d0f311588ed",
+    "version": "0.1.10",
+    "archive": "nemochonk-gufo-extension-5d2322a5541a0309a7679d1348c22d0f311588ed.tar.gz",
+    "sha256": "ff0c83a2ae658f6764e8fa2d46b399361182d76933721bbd1ceed7e8bb5909cb",
+    "before": "c8e9b9f7ed869924f54437fc7eb75a5ebfd3c65c75aa1ad7af2351d2d0612f61",
+    "after": "64cf4183c56cfb7a4751e4146c98b5d561ef0c8c85cd25fcf1b43f4e040ee1bd",
+    "url": "https://codeload.github.com/lucasmcoleman/nemochonk-gufo-extension/tar.gz/5d2322a5541a0309a7679d1348c22d0f311588ed"
+  },
+  "tool_patch": {
+    "path": "patches/gufo-tool-calls-without-close.patch",
+    "sha256": "7cc9b4fd2e0dec7c47012964c8911ba20f5ba8b5a72f8aafa143325bc2160dea",
+    "targets": {
+      "src/runtime/constraint/json_constraint.cpp": {
+        "sha256": "72c7ec3a44ef410159a5d4f837e4709274d1730711b8021ac308027ac6e29a03",
+        "before": "8b5270ed5cd7705b08ad5d850f4d973d1b1b79b5",
+        "after": "fecc7a5f2b2c43bdb84359898803ecbf29e91554"
+      },
+      "tests/runtime/constraint/json_constraint_test.cpp": {
+        "sha256": "85100d69e074ab982ded69dd62814f42b36c108d1d99641baa83d1c68afd021a",
+        "before": "be7109eff01857dc72dab15af36b015e99c42fad",
+        "after": "f1229a7e7771fa85ae53a2c699f6f339f244ceb9"
+      }
+    }
+  },
+  "gufo_storage_reference": {
+    "repository": "https://github.com/gufo-org/gufo",
+    "tag": "v0.42.0",
+    "commit": "4c07096a292d2ae55860fab8996bac94c3f8f513",
+    "ref": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:da68a18fa6e9253d8ca1f1543c1a64fbcb3163004b234aff6e08d902399368cc",
+    "id": "33362a910136d3d3247ec6212c85dac38f9ecec8e198ea260377f2dfee2e9452"
+  },
+  "series": [
+    {
+      "file": "01-6e5bcf3.patch",
+      "commit": "6e5bcf3f9a72cff17f3b0ebaa96d90f1f820dd31",
+      "sha256": "234502147c1812368f17a0d0dfe63994ee80cfbd4109a2faa9406e4ee7e59bbd",
+      "tree": "a0840a35c5a92046716773cba3acbed756d72e2b158b2dd419656342476afb57"
+    },
+    {
+      "file": "02-342f700.patch",
+      "commit": "342f700d03ee709979ee9936a8068e809ab9e0a9",
+      "sha256": "fed929acd6c03c6f65bcd4d1455f3e373c50797becab1fdce56ad1d419cf223e",
+      "tree": "5fe89b8fd2df867fa2d523fa89e23b5f517e028fa30a7a6d468a99e79758feab"
+    },
+    {
+      "file": "03-4bf4e7e.patch",
+      "commit": "4bf4e7e87f10bbc867dc2a9193b464fe2bdaa4d0",
+      "sha256": "e396366469b61d93a6cd2882732c17f1afc13deeac9f2561351e28b12e38d94a",
+      "tree": "49f37994b47591f560a33f08c78319f4002b6eb1a679edeeb360113f3b14597d"
+    },
+    {
+      "file": "04-13bf919.patch",
+      "commit": "13bf919006e955a0c4795a5ae3a10de55713291d",
+      "sha256": "74ee098a997d12343f4939fcd4455668c981efe57c98f3dc571e820bbb015001",
+      "tree": "498a966e6fe8263169e75196c8638e6727034cf6e085deeb489f29ce3b4004d6"
+    },
+    {
+      "file": "05-672c6fe.patch",
+      "commit": "672c6fe284f63bcc5ec9faa6bebebc0719ab993b",
+      "sha256": "c243fe20d1c20aa7b8041386ab3e062629ace04f544589538a045ad8362d82b2",
+      "tree": "64cf4183c56cfb7a4751e4146c98b5d561ef0c8c85cd25fcf1b43f4e040ee1bd"
+    }
+  ],
+  "nano_image": {
+    "ref": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:b1729520629da664b5f7194a57dff4eca1a21a53b8984ee50ee3726f3a63a819",
+    "id": "472e53deb1158dce060462713915aaaf2c97f82ed9eae408738e3577edce9215",
+    "sdk_revision": "3803461f11310375ad34a6a8453b2420ca49b920",
+    "original_executable_sha256": "7f558a808e356779b6c8720905e4f586066773b0f480856d4e28de7590127f93",
+    "historical_no_mtp_sha256": "2a211c3136d166437849676540cacce25f3d62f9390d4bd49b55b38691d216c2"
+  },
+  "gufo_replay": {
+    "tag": "v0.40.0",
+    "commit": "37f2000f4a46aea9a63e481c1fa26c7b014d4f21",
+    "ref": "ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:5879bce86eafb25d8fcd2e60098461487b44084f5d31fd932ebf772038e7afec",
+    "id": "27575698fb5673bdd73930809ad75f43eaefe3dbb581fa7d55ba2668a665ee62"
+  },
+  "models": {
+    "swift": {
+      "repo": "ukisai/Swift-Qwen4-35B-A3B-GGUF",
+      "revision": "660ec6cb76afef682697c24d03c331ee2d9c0d05",
+      "files": [
+        {
+          "path": "Q4_K_XL/Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+          "file": "Swift-Qwen4-35B-A3B-Q4_K_XL-00001-of-00002.gguf",
+          "sha256": "c0b1a1570b8bb9bc44d91f6b7782e509ca9dedd73da0858c1530a78b507df712"
+        }
+      ]
+    },
+    "q8": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "files": [
+        {
+          "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf",
+          "file": "Swift-Qwen4-35B-A3B-Q4_K_XL-00002-of-00002.gguf",
+          "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+        }
+      ]
+    },
+    "replay": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "files": [
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"
+        },
+        {
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ]
+    },
+    "vision": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "files": [
+        {
+          "path": "mmproj-BF16.gguf",
+          "file": "mmproj-BF16.gguf",
+          "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+        }
+      ]
+    },
+    "drafter": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
+      "files": [
+        {
+          "path": "MTP/mtp-Qwen4-35B-A3B-Q5_K.gguf",
+          "file": "mtp-Qwen4-35B-A3B-Q5_K.gguf",
+          "sha256": "b35fce58d49dcfea1d8eb4907b2a7791d4fed3de5f309113b95b81613ca590dc"
+        }
+      ]
+    },
+    "nano": {
+      "repo": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "revision": "734979ee6f2e51b194a223139ce58b00f7a6dde2",
+      "files": [
+        {
+          "path": "LICENSE.md",
+          "file": "LICENSE.md",
+          "sha256": "6fe2ba6703c7530629e338d7e6cbb5e31a3bce8140872798fd75f21f2f70d38b"
+        },
+        {
+          "path": "README.md",
+          "file": "README.md",
+          "sha256": "710fdd545f36fe36e1393b5e13e397070735218284f54feca0f8a25f58bfbe32"
+        },
+        {
+          "path": "consolidated-00001-of-00004.safetensors",
+          "file": "consolidated-00001-of-00004.safetensors",
+          "sha256": "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e"
+        },
+        {
+          "path": "consolidated-00002-of-00004.safetensors",
+          "file": "consolidated-00002-of-00004.safetensors",
+          "sha256": "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e"
+        },
+        {
+          "path": "consolidated-00003-of-00004.safetensors",
+          "file": "consolidated-00003-of-00004.safetensors",
+          "sha256": "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5"
+        },
+        {
+          "path": "consolidated-00004-of-00004.safetensors",
+          "file": "consolidated-00004-of-00004.safetensors",
+          "sha256": "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54"
+        },
+        {
+          "path": "consolidated.safetensors.index.json",
+          "file": "consolidated.safetensors.index.json",
+          "sha256": "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c"
+        },
+        {
+          "path": "params.json",
+          "file": "params.json",
+          "sha256": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297"
+        },
+        {
+          "path": "tekken.json",
+          "file": "tekken.json",
+          "sha256": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+        }
+      ]
+    },
+    "bf16": {
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "files": [
+        {
+          "path": "engram/Qwen4-35B-A3B-engram-BF16.gguf_file",
+          "file": "engram.bf16",
+          "sha256": "a58ad32bc6398722fb79ea3a67f3cce6ac43888cec3842aefd0e10d52016a68f"
+        }
+      ],
+      "split_sha256": "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49"
+    }
+  }
+}

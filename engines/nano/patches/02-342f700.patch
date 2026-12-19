@@ -1,0 +1,226 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 462a15efc6a5e7fae4576bddb7a1599d0c47d7ba..a558e3bda491b5d2c64c3cb757380b3ca1d1f474 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## Unreleased
+ 
++- `NEMOCHONK_MTP=0` leaves the MTP layer out, for hosts where its memory decides whether the model fits. The engine then loads no drafter weights (1.72 GiB) and no 4-bit draft head (0.45 GiB), gives a session 8 attention layers of rows instead of 9 (1,156 bytes less per context position) and runs no drafter pass over the prompt. Computed from the allocations, not measured. `gufo serve` needs `--speculative off` with it and refuses to draft; its prompt-cache state gets its own identity (`nemochonk-state-v1-nomtp`), since the row layout differs. Unset, empty or `1` loads everything as before, so default outputs are unchanged.
+ - `NEMOCHONK_CHUNK` sets the prompt chunk for `gufo serve` too (it was a constant of 2,048 there; the test tool already read it). Unset or empty keeps 2,048; a whole number from 1 to 8,192 is taken, anything else stops the engine with an error. A smaller chunk needs less scratch memory: 668 MiB at 2,048, 245 MiB at 512 and 174 MiB at 256, computed for `--context 32768`. Its effect on prefill speed is not measured. `tests/options_test.cpp` covers the parsing.
+ - README: states exactly when the 4-bit copy is used: every batch of 1 to 4 tokens, which includes a prompt chunk of 1 to 4 tokens, not decode alone. Checked with prompts ending in chunks of 1, 2, 3 and 4 tokens: only the logprobs computed in that final chunk change, everything before it is byte-identical to 8 bits, and drafted text matches undrafted text on all runs. The 92.7% agreement figure is labelled as the separate `sim` measurement.
+ - `tests/oracle.cpp`: `NEMOCHONK_CHUNK` sets the prompt chunk, for these checks.
+diff --git a/README.md b/README.md
+index 7bf627aff3767734b002fe42b7d5074977b7b91f..fa701131d037d2a321974c73a3c749664a859184 100644
+--- a/README.md
++++ b/README.md
+@@ -84,6 +84,15 @@ Tokens/s, 8-bit → 4-bit.
+ 
+ It costs some accuracy. In a separate measurement with the 4-bit values used in every batch (`sim`), the longest test prompt (4,651 tokens) scores 0.94% worse perplexity than vLLM (0.73% at 8 bits), and the top choice matches vLLM at 92.7% of positions (95.9% at 8 bits). With the option as shipped, greedy text matches vLLM for all 16 tokens on 3 of the 4 test prompts, and drafted text matches undrafted text on all 12 runs. The attention output projections and the output head stay at 8 bits: at 4 bits, either set of output projections alone made the long prompt's perplexity more than 50% worse (with a plain max/7 scale), and the head lowered top-choice agreement. `NEMOCHONK_DENSE4=sim` puts the 4-bit values into every path, for checking quality. Unset, empty or `0` keeps 8 bits; any other value stops the engine with an error.
+ 
++### Without the MTP layer (opt-in)
++
++```sh
++NEMOCHONK_MTP=0 build/gufo serve llm --model /path/to/NemoChonk-Nano-95B-A7B-Preview \
++  --context 65536 --sessions 1 --speculative off
++```
++
++`NEMOCHONK_MTP=0` loads neither the MTP layer nor the 4-bit draft head, gives a session no drafter rows and runs no drafter pass over the prompt. That is 2.17 GiB less weight memory and 1,156 bytes less per context position (computed from the allocations, not measured). Decode then runs without drafts, the "0 drafts" column above. `--speculative off` is required: with `--speculative mtp` the server stops with an error. The trunk computes as before; this option removes work, it adds none.
++
+ ### Smaller prompt chunks
+ 
+ `NEMOCHONK_CHUNK=512` (a whole number from 1 to 8,192, default 2,048) sets how many prompt tokens one pass reads. Scratch memory shrinks with it, computed for `--context 32768`: 668 MiB at 2,048, 245 MiB at 512, 174 MiB at 256. Prefill speed at other chunk sizes is not measured, and outputs can differ in the last bits between chunk sizes.
+diff --git a/src/engine.hip b/src/engine.hip
+index 06ad93a39ede88a22e3a0350608601cdea0ddfad..3b8b71000a204aacbc21a551ab807d107aa694f7 100644
+--- a/src/engine.hip
++++ b/src/engine.hip
+@@ -98,6 +98,8 @@ struct Engine::Impl {
+   u8 *qx{}, *h8{}, *qi{}; int *ids{}, *idx{}, *cnt{}, *gcount{}, *gstart{}, *glist{}, *gn{}; int4 *gblocks{};
+   int *pid{}, *vid{}; float *host_logits{}; std::byte *staging{};
+   int dense4{Dense4Mode(std::getenv("NEMOCHONK_DENSE4"))};
++  bool mtp{MtpFromEnv(std::getenv("NEMOCHONK_MTP"))};   // false: the drafter is neither loaded nor run
++  int layers() const { return NMQA + (mtp ? 1 : 0); }   // attention layers with rows in a session
+   bool profile{std::getenv("NEMOCHONK_PROFILE") != nullptr}; std::map<std::string, std::pair<double, int>> times; std::chrono::steady_clock::time_point last;
+ 
+   template <class T> T *Device(std::size_t n) { void *p{}; Check(hipMalloc(&p, n * sizeof(T)), "device memory"); device.push_back(p); bytes += n * sizeof(T); return static_cast<T *>(p); }
+@@ -198,19 +200,21 @@ struct Engine::Impl {
+     }
+     if (blocks.size() != NBLOCKS || gdp.size() != NGDP || mqa.size() != NMQA) throw std::runtime_error("nemochonk: unexpected layer pattern");
+     readout = LoadRead(f, "norm.weight", "wide_residual_readout.read_logit"); head = Load(f, D, {{"output", VOCAB}});
+-    { const int stride = D / 2 + ROW_GAP; u8 *w = Device<u8>((std::size_t)VOCAB * stride); u16 *sc = Device<u16>((std::size_t)VOCAB / 32 * D);
++    if (mtp) { const int stride = D / 2 + ROW_GAP; u8 *w = Device<u8>((std::size_t)VOCAB * stride); u16 *sc = Device<u16>((std::size_t)VOCAB / 32 * D);
+       k_requant4<<<dim3(VOCAB, D / 256), 256, 0, q>>>(head, w, sc, stride); Sync(); head4 = {w, sc, VOCAB, D, stride}; }
++    if (mtp) {
+     const std::string l = "mtp_layers.0."; mqa.push_back(LoadMqa(f, l + "attention.")); moe.push_back(LoadMoe(f, l)); eagle = Load(f, 2 * D, {{"mtp_linear", D}});
+     we = Upload<u16>(f.Bf16("mtp_norm_e.weight", D), D); wh = Upload<u16>(f.Bf16("mtp_norm_h.weight", D), D);
+     mtp_mix = LoadRead(f, l + "attention_norm.weight", ""); mtp_mix.out = A; mtp_shortcut = LoadRead(f, l + "shortcut_moe_pre_norm.weight", ""); mtp_shortcut.out = B;
+     mtp_pre = LoadRead(f, l + "ffn_norm.weight", ""); mtp_pre.out = F; mtp_out = LoadRead(f, "mtp_norm.weight", ""); mtp_out.out = MH;
++    }
+     embed = Upload<u16>(f.Bf16("tok_embeddings.weight", (std::size_t)VOCAB * D), (std::size_t)VOCAB * D);
+     Check(hipHostFree(staging), "free"); std::erase(pinned, static_cast<void *>(staging)); staging = nullptr;
+   }
+   void Scratch() {
+     const std::size_t C = chunk, pairs = C * TOPK, places = pairs + NE * 15, sub = std::min<std::size_t>(C, SUB);
+-    S = Device<float>(C * 3 * D); A = Device<u16>(C * D); B = Device<u16>(C * D); F = Device<u16>(C * D); U0 = Device<u16>(C * D); U1 = Device<u16>(C * D); H = Device<u16>((C + 1) * D); MH = Device<u16>(C * D);
+-    G = Device<u16>(C * GIN); G32 = Device<float>(C * PN); O = Device<u16>(C * GOUT); W = Device<u16>(C * 12288); M = Device<u16>(C * 2 * D); AO = Device<float>(C * QH * HD);
++    S = Device<float>(C * 3 * D); A = Device<u16>(C * D); B = Device<u16>(C * D); F = Device<u16>(C * D); U0 = Device<u16>(C * D); U1 = Device<u16>(C * D); H = Device<u16>((C + 1) * D); if (mtp) MH = Device<u16>(C * D);
++    G = Device<u16>(C * GIN); G32 = Device<float>(C * PN); O = Device<u16>(C * GOUT); W = Device<u16>(C * 12288); if (mtp) M = Device<u16>(C * 2 * D); AO = Device<float>(C * QH * HD);
+     qx = Device<u8>(C * 12288); qs = Device<float>(C * 12288 / 32); h8 = Device<u8>(std::max(places * EH, (std::size_t)MAXROWS * TOPK * EH * 4)); hs = Device<float>(places * EH / 32); y = Device<float>(pairs * LAT); r = Device<float>(C * LAT); wt = Device<float>(pairs); ids = Device<int>(pairs);
+     gcount = Device<int>(NE); gstart = Device<int>(NE); glist = Device<int>(places); gblocks = Device<int4>(NE + pairs / 16 + 1); gn = Device<int>(1);
+     qi = Device<u8>(C * IH * ID); qw = Device<float>(C * IH); scores = Device<float>(sub * ctx); idx = Device<int>(sub * SEL); cnt = Device<int>(sub); probs = Device<float>(std::max(sub * SEL * QH, (std::size_t)MAXROWS * MAX_SPLITS * PART));
+@@ -308,18 +312,19 @@ int Engine::chunk() const { return impl_->chunk; }
+ int Engine::vocab() const { return VOCAB; }
+ std::size_t Engine::weight_bytes() const { return impl_->weights; }
+ std::size_t Engine::scratch_bytes() const { return impl_->bytes - impl_->weights; }
++bool Engine::mtp() const { return impl_->mtp; }
+ 
+ namespace {
+ constexpr std::size_t GdpBytes = (std::size_t)GH * VD * KD * 4, RingBytes = (std::size_t)NGDP * RING * QKV * 2;
+ }
+-std::size_t Engine::session_bytes() const { return (std::size_t)(impl_->ctx + 1) * (2 * HD * 2 + ID + 4) * (NMQA + 1) + NGDP * SLOTS * GdpBytes + RingBytes + MAXROWS * D * 2; }
++std::size_t Engine::session_bytes() const { return (std::size_t)(impl_->ctx + 1) * (2 * HD * 2 + ID + 4) * impl_->layers() + NGDP * SLOTS * GdpBytes + RingBytes + MAXROWS * D * 2; }
+ Session *Engine::Create() {
+   auto s = std::make_unique<Session>(); const auto get = [](auto *&p, std::size_t n) { void *v{}; Check(hipMalloc(&v, n * sizeof(*p)), "session memory"); p = static_cast<std::remove_reference_t<decltype(p)>>(v); }; const std::size_t rows = impl_->ctx + 1;
+-  for (int i = 0; i <= NMQA; ++i) { get(s->kv[i], rows * 2 * HD); get(s->ik[i], rows * ID); get(s->is[i], rows); }
++  for (int i = 0; i < impl_->layers(); ++i) { get(s->kv[i], rows * 2 * HD); get(s->ik[i], rows * ID); get(s->is[i], rows); }
+   get(s->gdp, NGDP * SLOTS * GdpBytes / 4); get(s->ring, RingBytes / 2); get(s->hid, (std::size_t)MAXROWS * D); return s.release();
+ }
+ void Engine::Destroy(Session *s) {
+-  if (!s) return; (void)hipStreamSynchronize(impl_->q); for (int i = 0; i <= NMQA; ++i) { (void)hipFree(s->kv[i]); (void)hipFree(s->ik[i]); (void)hipFree(s->is[i]); }
++  if (!s) return; (void)hipStreamSynchronize(impl_->q); for (int i = 0; i < impl_->layers(); ++i) { (void)hipFree(s->kv[i]); (void)hipFree(s->ik[i]); (void)hipFree(s->is[i]); }
+   (void)hipFree(s->gdp); (void)hipFree(s->ring); (void)hipFree(s->hid); delete s;
+ }
+ void Engine::Reset(Session *s) const { s->pos = s->hid_base = s->mtp_pos = 0; s->tail.clear(); s->drafted.clear(); }
+@@ -329,10 +334,10 @@ void Engine::Append(Session *s, std::span<const std::int32_t> tokens, Logits *lo
+   auto &m = *impl_; const int T = tokens.size(), P = s->pos;
+   if (T < 1 || T > m.chunk || P + T > m.ctx) throw std::invalid_argument("nemochonk: bad token count");
+   int *ids = m.pid + s->tail.size(); std::copy(s->tail.begin(), s->tail.end(), m.pid); std::copy(tokens.begin(), tokens.end(), ids);
+-  if (!s->tail.empty()) m.Drafter(*s, m.pid, s->tail.size(), s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), nullptr);
++  if (m.mtp && !s->tail.empty()) m.Drafter(*s, m.pid, s->tail.size(), s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), nullptr);
+   if (P > 0) Check(hipMemcpyDtoDAsync(m.H, const_cast<u16 *>(m.HiddenAt(*s, P - 1)), D * 2, m.q), "copy");
+   m.Run(*s, ids, T, P, m.H + D);
+-  const int first = std::max(P, 1), n = P + T - first; if (n > 0) m.Drafter(*s, ids + (first - P), n, first, m.H + (i64)(first - P) * D, nullptr);
++  const int first = std::max(P, 1), n = P + T - first; if (m.mtp && n > 0) m.Drafter(*s, ids + (first - P), n, first, m.H + (i64)(first - P) * D, nullptr);
+   Check(hipMemcpyDtoDAsync(s->hid, m.H + (i64)T * D, D * 2, m.q), "copy");
+   s->pos = s->mtp_pos = P + T; s->hid_base = P + T - 1; s->tail.clear();
+   if (each) for (int i = 0; i < T; i += MAXROWS) { const int k = std::min(MAXROWS, T - i); m.Head(m.H + (i64)(i + 1) * D, k, nullptr); for (int j = 0; j < k; ++j) each(i + j, m.host_logits + (std::size_t)j * VOCAB); }
+@@ -340,6 +345,7 @@ void Engine::Append(Session *s, std::span<const std::int32_t> tokens, Logits *lo
+ }
+ std::vector<std::int32_t> Engine::Verify(Session *s, std::int32_t pending, int drafts, Logits *logits) {
+   auto &m = *impl_; const int P = s->pos;
++  if (!m.mtp) throw std::logic_error("nemochonk: no drafts without the MTP layer (NEMOCHONK_MTP=0)");
+   if (P < 1 || drafts < 1 || drafts > kMaxDrafts || P + 1 + drafts > m.ctx) throw std::invalid_argument("nemochonk: bad draft count");
+   m.last = std::chrono::steady_clock::now(); std::copy(s->tail.begin(), s->tail.end(), m.pid); m.pid[s->tail.size()] = pending; m.vid[0] = pending; const int n = s->tail.size() + 1;
+   m.Drafter(*s, m.pid, n, s->mtp_pos, m.HiddenAt(*s, s->mtp_pos - 1), m.vid + 1);
+@@ -349,7 +355,7 @@ std::vector<std::int32_t> Engine::Verify(Session *s, std::int32_t pending, int d
+ }
+ void Engine::Commit(Session *s, int accepted) { s->tail.assign(s->drafted.begin(), s->drafted.begin() + accepted); s->mtp_pos = s->pos + 1; s->pos += 1 + accepted; s->drafted.clear(); }
+ 
+-std::vector<Memory> Engine::Rows(Session *s) const { std::vector<Memory> v; for (int i = 0; i <= NMQA; ++i) { v.push_back({s->kv[i], 2 * HD * 2}); v.push_back({s->ik[i], ID}); v.push_back({s->is[i], 4}); } return v; }
++std::vector<Memory> Engine::Rows(Session *s) const { std::vector<Memory> v; for (int i = 0; i < impl_->layers(); ++i) { v.push_back({s->kv[i], 2 * HD * 2}); v.push_back({s->ik[i], ID}); v.push_back({s->is[i], 4}); } return v; }
+ std::vector<Memory> Engine::StateAt(Session *s, int p) const {
+   std::vector<Memory> v; for (int i = 0; i < NGDP; ++i) v.push_back({reinterpret_cast<std::byte *>(s->gdp) + ((std::size_t)i * SLOTS + p % SLOTS) * GdpBytes, GdpBytes});
+   v.push_back({s->ring, RingBytes}); v.push_back({s->hid + (i64)(s->pos == p ? p - 1 - s->hid_base : 0) * D, D * 2}); return v;
+diff --git a/src/engine.hpp b/src/engine.hpp
+index 887fb85c9b6493f8feb311709073a414596c3159..0148b8ff8725e225fa4d4f4faeed9bbb99011a64 100644
+--- a/src/engine.hpp
++++ b/src/engine.hpp
+@@ -28,6 +28,15 @@ inline int Dense4Mode(const char *value) {
+   throw std::runtime_error("nemochonk: NEMOCHONK_DENSE4 must be 0, 1 or sim, not \"" + std::string(v) + "\"");
+ }
+ 
++// NEMOCHONK_MTP: unset, empty or "1" loads the MTP layer (default). "0" leaves it out: no drafter weights, no 4-bit draft head, no
++// drafter rows in a session and no drafter passes over the prompt; Verify() then throws. Anything else throws std::runtime_error.
++inline bool MtpFromEnv(const char *value) {
++  const std::string_view v = value ? value : "";
++  if (v.empty() || v == "1") return true;
++  if (v == "0") return false;
++  throw std::runtime_error("nemochonk: NEMOCHONK_MTP must be 0 or 1, not \"" + std::string(v) + "\"");
++}
++
+ // NEMOCHONK_CHUNK: prompt tokens per pass. Unset or empty keeps `fallback`; otherwise a whole number from 1 to 8192 (the engine
+ // uses at least 5). Scratch memory grows with it; outputs can differ in the last bits between chunk sizes, as batch shapes do.
+ inline int ChunkFromEnv(const char *value, int fallback) {
+@@ -48,6 +57,7 @@ class Engine {
+   Engine(const Engine &) = delete;
+ 
+   int context() const; int chunk() const; int vocab() const;
++  bool mtp() const;   // false with NEMOCHONK_MTP=0: sessions then have no drafter rows, and their cached rows another layout
+   std::size_t weight_bytes() const; std::size_t scratch_bytes() const; std::size_t session_bytes() const;
+ 
+   Session *Create(); void Destroy(Session *);
+diff --git a/src/runner.cpp b/src/runner.cpp
+index 97f4c7c090da97882c0addd133e63db196d62007..bd04ccad3c8ab76036cae1ded5f41497d407d9e3 100644
+--- a/src/runner.cpp
++++ b/src/runner.cpp
+@@ -34,7 +34,7 @@ namespace {
+ using cache::Rows;
+ using cache::TransferResult;
+ 
+-constexpr std::string_view kModelId = "NemoChonk-Nano-95B-A7B", kStateAbi = "nemochonk-state-v1";
++constexpr std::string_view kModelId = "NemoChonk-Nano-95B-A7B", kStateAbi = "nemochonk-state-v1", kStateAbiNoMtp = "nemochonk-state-v1-nomtp";   // without the drafter's rows
+ constexpr std::uint32_t kDefaultContext = 32768;
+ constexpr int kChunk = 2048;   // prompt tokens per pass, unless NEMOCHONK_CHUNK sets another
+ 
+@@ -469,7 +469,7 @@ public:
+       : tokenizer_(std::move(tokenizer)), engine_(std::move(engine)), sessions_(sessions), drafts_(drafts) {
+     const std::string id = "schema=gufo-text-continuation-v2\nmodel_kind=nemochonk\n" +
+                            (fingerprint.empty() ? "model_instance=" + std::to_string(reinterpret_cast<std::uintptr_t>(this)) : "artifact_id=" + fingerprint) +
+-                           "\nstate_abi=" + std::string(kStateAbi) + "\ncontext_tokens=" + std::to_string(engine_->context()) + "\n";
++                           "\nstate_abi=" + std::string(StateAbi()) + "\ncontext_tokens=" + std::to_string(engine_->context()) + "\n";
+     identity_.assign(id.begin(), id.end());
+   }
+ 
+@@ -489,7 +489,7 @@ public:
+ 
+   ext::TextRunnerDescriptor Descriptor() const override {
+     return {.model_id = std::string(kModelId),
+-            .state_abi = std::string(kStateAbi),
++            .state_abi = std::string(StateAbi()),
+             .max_context = Context(),
+             .capabilities = ext::TextRunnerCapabilities{.incremental_prefill = true, .final_token_advance_required = false, .incremental_text_is_exact = true,
+                                                         .multi_token_decode = drafts_ > 0, .prefix_reuse = true},
+@@ -635,6 +635,7 @@ public:
+ 
+ private:
+   std::uint32_t Context() const { return static_cast<std::uint32_t>(engine_->context()); }
++  std::string_view StateAbi() const { return engine_->mtp() ? kStateAbi : kStateAbiNoMtp; }
+   static std::vector<ext::TextRunnerToken> Convert(const std::vector<std::int32_t>& ids) { return {ids.begin(), ids.end()}; }
+   std::int32_t Id(ext::TextRunnerToken token) const {
+     if (token >= tokenizer_->size()) throw std::invalid_argument("NemoChonk token id out of range");
+@@ -691,6 +692,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(const ext::TextRunnerOptions&
+     auto tokenizer = std::make_unique<Tokenizer>((std::filesystem::path(options.model_path) / "tekken.json").string());
+     auto engine = std::make_unique<Engine>(options.model_path, static_cast<int>(options.max_context ? options.max_context : kDefaultContext), ChunkFromEnv(std::getenv("NEMOCHONK_CHUNK"), kChunk));
+     if (static_cast<std::size_t>(engine->vocab()) != tokenizer->size()) throw std::runtime_error("the tokenizer and the model differ in size");
++    if (drafts > 0 && !engine->mtp()) throw std::invalid_argument("NEMOCHONK_MTP=0 leaves the MTP layer out, so it cannot draft: pass --speculative off");
+     return std::make_shared<Runner>(std::move(tokenizer), std::move(engine), options.session_count, drafts, options.disk_cache.model_artifact_fingerprint);
+   } catch (const std::exception& e) {
+     if (error) *error = std::string("NemoChonk: ") + e.what();
+diff --git a/tests/options_test.cpp b/tests/options_test.cpp
+index a03448f9dd2ba112ebc67b2ef00c7c95c734a772..3712eec22b5fb00eddad9e49b565854e15b4a33e 100644
+--- a/tests/options_test.cpp
++++ b/tests/options_test.cpp
+@@ -1,10 +1,11 @@
+-// options_test: NEMOCHONK_DENSE4 and NEMOCHONK_CHUNK parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
++// options_test: NEMOCHONK_DENSE4, NEMOCHONK_CHUNK and NEMOCHONK_MTP parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
+ #include <cstdio>
+ #include <stdexcept>
+ 
+ #include "../src/engine.hpp"
+ using gufo::models::nemochonk::ChunkFromEnv;
+ using gufo::models::nemochonk::Dense4Mode;
++using gufo::models::nemochonk::MtpFromEnv;
+ int main() {
+   int fails = 0;
+   const auto want = [&](const char *v, int mode) { if (Dense4Mode(v) != mode) { ++fails; std::printf("FAIL %s\n", v ? v : "(unset)"); } };
+@@ -15,6 +16,10 @@ int main() {
+   chunk(nullptr, 2048); chunk("", 2048); chunk("1", 1); chunk("256", 256); chunk("8192", 8192);
+   for (const char *bad : {"0", "-1", "8193", "256k", " 256", "256 ", "0x100", "2e3"})
+     try { ChunkFromEnv(bad, 2048); ++fails; std::printf("FAIL accepted chunk \"%s\"\n", bad); } catch (const std::runtime_error &) {}
++  const auto mtp = [&](const char *v, bool on) { if (MtpFromEnv(v) != on) { ++fails; std::printf("FAIL mtp %s\n", v ? v : "(unset)"); } };
++  mtp(nullptr, true); mtp("", true); mtp("1", true); mtp("0", false);
++  for (const char *bad : {"off", "false", "2", " 0", "0 ", "no"})
++    try { MtpFromEnv(bad); ++fails; std::printf("FAIL accepted mtp \"%s\"\n", bad); } catch (const std::runtime_error &) {}
+   std::printf("%s\n", fails ? "options_test: FAILED" : "options_test: ok");
+   return fails != 0;
+ }

@@ -1,0 +1,439 @@
+{
+  "scope": "Historical runs. Server rates in tokens/s. See the profiles for conditions and aggregation.",
+  "observations": [
+    {
+      "id": "nano-first-attempt",
+      "date": "2026-12-18",
+      "profile": "nano192",
+      "context_tokens": 196608,
+      "input_tokens": 189165,
+      "prefix_tokens": 0,
+      "max_output_tokens": 512,
+      "output_tokens": 512,
+      "thinking_tokens": 511,
+      "finish": "length",
+      "fresh_prefill_tps": 857.6,
+      "decode_tps": 47.8,
+      "ttft_s": 220.975,
+      "min_available_mib": 1177,
+      "retrieval": null
+    },
+    {
+      "id": "nano-retrieval",
+      "date": "2026-12-18",
+      "profile": "nano192",
+      "context_tokens": 196608,
+      "input_tokens": 189165,
+      "prefix_tokens": 0,
+      "max_output_tokens": 4096,
+      "output_tokens": 32,
+      "thinking_tokens": 0,
+      "finish": "stop",
+      "fresh_prefill_tps": 857.8,
+      "decode_tps": 50.9,
+      "ttft_s": 220.807,
+      "min_available_mib": 1204,
+      "retrieval": {
+        "found": 4,
+        "total": 4
+      }
+    },
+    {
+      "id": "nano-agent",
+      "profile": "nano192",
+      "date": "2026-12-18",
+      "task_s": 154.2,
+      "tool_calls": 15,
+      "requests": 5,
+      "max_prompt": 53219,
+      "fresh_tokens": 52009,
+      "cached_tokens": 67809,
+      "output_tokens": 3741,
+      "fresh_prefill_tps": 904.4,
+      "decode_tps": 39.1,
+      "median_ttft_s": 15.113,
+      "min_available_mib": 1193
+    },
+    {
+      "id": "task-b-202829",
+      "date": "2026-12-18",
+      "profile": "128K without MTP",
+      "effort": "high",
+      "wall_s": 2032,
+      "requests": 54,
+      "generated": 55922,
+      "verdict": "full",
+      "full_prefix": 49,
+      "adjacent_pairs": 53,
+      "median_ttft_ms": 905
+    },
+    {
+      "id": "task-b-220341",
+      "date": "2026-12-18",
+      "profile": "nano128",
+      "effort": "high",
+      "wall_s": 2061,
+      "requests": 74,
+      "generated": 72778,
+      "verdict": "partial",
+      "full_prefix": 69,
+      "adjacent_pairs": 73,
+      "median_ttft_ms": 1571
+    },
+    {
+      "id": "task-b-224153",
+      "date": "2026-12-18",
+      "profile": "nano128",
+      "effort": "low",
+      "wall_s": 1067,
+      "requests": 25,
+      "generated": 37411,
+      "verdict": "full",
+      "full_prefix": 22,
+      "adjacent_pairs": 24,
+      "median_ttft_ms": 2808
+    },
+    {
+      "id": "qwen-old",
+      "date": "2026-12-07",
+      "prompt_tokens": 60889,
+      "columns": [
+        "mode",
+        "prefix_tokens",
+        "output_tokens",
+        "fresh_prefill_tps",
+        "decode_tps",
+        "server_ttft_ms"
+      ],
+      "requests": [
+        [
+          "greedy",
+          0,
+          532,
+          2455.7,
+          84.6,
+          24845.0
+        ],
+        [
+          "sampled",
+          60889,
+          503,
+          0,
+          83.1,
+          49.0
+        ],
+        [
+          "greedy",
+          60889,
+          532,
+          0,
+          88.4,
+          62.6
+        ],
+        [
+          "sampled",
+          60889,
+          503,
+          0,
+          84.3,
+          47.6
+        ],
+        [
+          "greedy",
+          60889,
+          532,
+          0,
+          88.8,
+          40.9
+        ],
+        [
+          "sampled",
+          60889,
+          503,
+          0,
+          84.7,
+          37.2
+        ]
+      ]
+    },
+    {
+      "id": "qwen-new",
+      "date": "2026-12-07",
+      "prompt_tokens": 60889,
+      "columns": [
+        "mode",
+        "prefix_tokens",
+        "output_tokens",
+        "fresh_prefill_tps",
+        "decode_tps",
+        "server_ttft_ms"
+      ],
+      "requests": [
+        [
+          "greedy",
+          0,
+          532,
+          2650.8,
+          103.5,
+          23002.1
+        ],
+        [
+          "sampled",
+          60889,
+          727,
+          0,
+          95.6,
+          27.8
+        ],
+        [
+          "greedy",
+          60889,
+          532,
+          0,
+          117.2,
+          24.3
+        ],
+        [
+          "sampled",
+          60889,
+          727,
+          0,
+          109.1,
+          25.2
+        ],
+        [
+          "greedy",
+          60889,
+          532,
+          0,
+          117.7,
+          19.1
+        ],
+        [
+          "sampled",
+          60889,
+          727,
+          0,
+          110.0,
+          17.4
+        ]
+      ]
+    },
+    {
+      "id": "qwen-old2",
+      "date": "2026-12-07",
+      "prompt_tokens": 60889,
+      "columns": [
+        "mode",
+        "prefix_tokens",
+        "output_tokens",
+        "fresh_prefill_tps",
+        "decode_tps",
+        "server_ttft_ms"
+      ],
+      "requests": [
+        [
+          "greedy",
+          60884,
+          509,
+          33.4,
+          91.4,
+          507.8
+        ],
+        [
+          "sampled",
+          60889,
+          827,
+          0,
+          82.9,
+          25.5
+        ],
+        [
+          "greedy",
+          60889,
+          509,
+          0,
+          86.9,
+          24.6
+        ],
+        [
+          "sampled",
+          60889,
+          827,
+          0,
+          86.8,
+          25.7
+        ],
+        [
+          "greedy",
+          60889,
+          509,
+          0,
+          94.8,
+          19.3
+        ],
+        [
+          "sampled",
+          60889,
+          827,
+          0,
+          86.7,
+          17.5
+        ]
+      ]
+    },
+    {
+      "id": "qwen-e8",
+      "date": "2026-12-07",
+      "prompt_tokens": 60889,
+      "columns": [
+        "mode",
+        "prefix_tokens",
+        "output_tokens",
+        "fresh_prefill_tps",
+        "decode_tps",
+        "server_ttft_ms"
+      ],
+      "requests": [
+        [
+          "greedy",
+          0,
+          464,
+          2676.5,
+          95.1,
+          22783.2
+        ],
+        [
+          "sampled",
+          60889,
+          467,
+          0,
+          106.5,
+          30.6
+        ],
+        [
+          "greedy",
+          60889,
+          464,
+          0,
+          113.0,
+          25.8
+        ],
+        [
+          "sampled",
+          60889,
+          467,
+          0,
+          110.9,
+          26.3
+        ],
+        [
+          "greedy",
+          60889,
+          464,
+          0,
+          116.2,
+          19.8
+        ],
+        [
+          "sampled",
+          60889,
+          467,
+          0,
+          116.8,
+          17.5
+        ]
+      ]
+    },
+    {
+      "id": "storage-bf16",
+      "date": "2026-12-14",
+      "seconds": 120.02,
+      "requests": 22,
+      "batch_widths": [
+        3
+      ],
+      "median_prompt": 23387.0,
+      "median_fresh": 3100.0,
+      "reuse_pct": 83.5,
+      "median_prefill_tps": 2747.9,
+      "median_decode_tps": 36.4,
+      "median_ttft_ms": 1520.7,
+      "io_full_pct": 17.676,
+      "read_iops": 734,
+      "write_iops": 437,
+      "read_await_ms": 11.2,
+      "write_await_ms": 67.48
+    },
+    {
+      "id": "storage-q8-3",
+      "date": "2026-12-14",
+      "seconds": 120.018,
+      "requests": 38,
+      "batch_widths": [
+        3
+      ],
+      "median_prompt": 25531.0,
+      "median_fresh": 2192.0,
+      "reuse_pct": 89.2,
+      "median_prefill_tps": 2484.1,
+      "median_decode_tps": 42.3,
+      "median_ttft_ms": 1079.9,
+      "io_full_pct": 2.467,
+      "read_iops": 2619,
+      "write_iops": 443,
+      "read_await_ms": 1.04,
+      "write_await_ms": 0.9
+    },
+    {
+      "id": "storage-q8-4",
+      "date": "2026-12-14",
+      "seconds": 120.017,
+      "requests": 40,
+      "batch_widths": [
+        4
+      ],
+      "median_prompt": 21802.0,
+      "median_fresh": 2467.5,
+      "reuse_pct": 89.1,
+      "median_prefill_tps": 2600.85,
+      "median_decode_tps": 32.05,
+      "median_ttft_ms": 1231.7,
+      "io_full_pct": 8.782,
+      "read_iops": 2351,
+      "write_iops": 415,
+      "read_await_ms": 3.89,
+      "write_await_ms": 5.32
+    },
+    {
+      "id": "storage-q8-full",
+      "date": "2026-12-14",
+      "seconds": 120.024,
+      "requests": 20,
+      "batch_widths": [
+        4
+      ],
+      "median_prompt": 12253.0,
+      "median_fresh": 2614.0,
+      "reuse_pct": 62.1,
+      "median_prefill_tps": 2795.75,
+      "median_decode_tps": 34.45,
+      "median_ttft_ms": 1256.9,
+      "io_full_pct": 2.721,
+      "read_iops": 787,
+      "write_iops": 222,
+      "read_await_ms": 2.66,
+      "write_await_ms": 20.0
+    },
+    {
+      "id": "qwen-q8-observation",
+      "date": "2026-12-15/16",
+      "completed": 943,
+      "batch_width_counts": {
+        "1": 808,
+        "2": 135
+      },
+      "median_prompt": 81298
+    }
+  ]
+}

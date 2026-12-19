@@ -1,0 +1,169 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a558e3bda491b5d2c64c3cb757380b3ca1d1f474..51eab6206aa443e004c33657f9fadc5384c0caf6 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## Unreleased
+ 
++- `NEMOCHONK_EMBED=file` (with `NEMOCHONK_MTP=0`) keeps the token embeddings in the mapped checkpoint and leaves 1.5 GiB of device memory free. Each pass copies the rows of its tokens (6,144 bytes each) into pinned memory, and the unchanged embedding kernel reads them there, so the values are the same as from the device table. What a pass costs in page faults and disk reads is not measured yet; `Engine::embed_file()` and `embed_rows()` expose the mapped range and the rows copied for that.
+ - `NEMOCHONK_MTP=0` leaves the MTP layer out, for hosts where its memory decides whether the model fits. The engine then loads no drafter weights (1.72 GiB) and no 4-bit draft head (0.45 GiB), gives a session 8 attention layers of rows instead of 9 (1,156 bytes less per context position) and runs no drafter pass over the prompt. Computed from the allocations, not measured. `gufo serve` needs `--speculative off` with it and refuses to draft; its prompt-cache state gets its own identity (`nemochonk-state-v1-nomtp`), since the row layout differs. Unset, empty or `1` loads everything as before, so default outputs are unchanged.
+ - `NEMOCHONK_CHUNK` sets the prompt chunk for `gufo serve` too (it was a constant of 2,048 there; the test tool already read it). Unset or empty keeps 2,048; a whole number from 1 to 8,192 is taken, anything else stops the engine with an error. A smaller chunk needs less scratch memory: 668 MiB at 2,048, 245 MiB at 512 and 174 MiB at 256, computed for `--context 32768`. Its effect on prefill speed is not measured. `tests/options_test.cpp` covers the parsing.
+ - README: states exactly when the 4-bit copy is used: every batch of 1 to 4 tokens, which includes a prompt chunk of 1 to 4 tokens, not decode alone. Checked with prompts ending in chunks of 1, 2, 3 and 4 tokens: only the logprobs computed in that final chunk change, everything before it is byte-identical to 8 bits, and drafted text matches undrafted text on all runs. The 92.7% agreement figure is labelled as the separate `sim` measurement.
+diff --git a/README.md b/README.md
+index fa701131d037d2a321974c73a3c749664a859184..0067e5a300dd3509d1ac5dfe4bb6cf994691d0c1 100644
+--- a/README.md
++++ b/README.md
+@@ -93,6 +93,10 @@ NEMOCHONK_MTP=0 build/gufo serve llm --model /path/to/NemoChonk-Nano-95B-A7B-Pre
+ 
+ `NEMOCHONK_MTP=0` loads neither the MTP layer nor the 4-bit draft head, gives a session no drafter rows and runs no drafter pass over the prompt. That is 2.17 GiB less weight memory and 1,156 bytes less per context position (computed from the allocations, not measured). Decode then runs without drafts, the "0 drafts" column above. `--speculative off` is required: with `--speculative mtp` the server stops with an error. The trunk computes as before; this option removes work, it adds none.
+ 
++### Token embeddings from the file (opt-in)
++
++`NEMOCHONK_EMBED=file`, together with `NEMOCHONK_MTP=0`, keeps the 1.5 GiB embedding table in the mapped checkpoint. A pass copies the rows of its tokens into pinned memory and the embedding kernel reads them there; the rows are copied unchanged. Rows that were read stay in the page cache, which the kernel can reclaim. Page faults, disk reads and how much of the table stays resident are not measured yet.
++
+ ### Smaller prompt chunks
+ 
+ `NEMOCHONK_CHUNK=512` (a whole number from 1 to 8,192, default 2,048) sets how many prompt tokens one pass reads. Scratch memory shrinks with it, computed for `--context 32768`: 668 MiB at 2,048, 245 MiB at 512, 174 MiB at 256. Prefill speed at other chunk sizes is not measured, and outputs can differ in the last bits between chunk sizes.
+diff --git a/src/engine.hip b/src/engine.hip
+index 3b8b71000a204aacbc21a551ab807d107aa694f7..327c8a58ea3ba77cc022edee7d0f9b53d827b1a6 100644
+--- a/src/engine.hip
++++ b/src/engine.hip
+@@ -100,6 +100,8 @@ struct Engine::Impl {
+   int dense4{Dense4Mode(std::getenv("NEMOCHONK_DENSE4"))};
+   bool mtp{MtpFromEnv(std::getenv("NEMOCHONK_MTP"))};   // false: the drafter is neither loaded nor run
+   int layers() const { return NMQA + (mtp ? 1 : 0); }   // attention layers with rows in a session
++  // NEMOCHONK_EMBED=file: the embeddings stay in the mapped checkpoint (files, embed_host); a pass gathers its rows into erows.
++  bool embed_file{EmbedFileFromEnv(std::getenv("NEMOCHONK_EMBED"))}; std::unique_ptr<Files> files; const u16 *embed_host{}; u16 *erows{}; int *iota{}; std::size_t embed_rows{0};
+   bool profile{std::getenv("NEMOCHONK_PROFILE") != nullptr}; std::map<std::string, std::pair<double, int>> times; std::chrono::steady_clock::time_point last;
+ 
+   template <class T> T *Device(std::size_t n) { void *p{}; Check(hipMalloc(&p, n * sizeof(T)), "device memory"); device.push_back(p); bytes += n * sizeof(T); return static_cast<T *>(p); }
+@@ -184,7 +186,7 @@ struct Engine::Impl {
+     for (int i = 0; i < 3; ++i) { w.keep[i] = 1.f - .1f / (1.f + std::exp(keep[i])); w.gain[i] = 2.f / (1.f + std::exp(-gain[i])); } return w;
+   }
+   void LoadModel(const std::string &dir) {
+-    const Files f(dir); staging = Pinned<std::byte>(STAGING);
++    files = std::make_unique<Files>(dir); const Files &f = *files; staging = Pinned<std::byte>(STAGING);
+     const std::string_view pattern = kLayerPattern;
+     for (int i = 0; i < (int)pattern.size(); ++i) {
+       if (pattern[i] != 'M' && pattern[i] != '*') continue;
+@@ -208,8 +210,10 @@ struct Engine::Impl {
+     mtp_mix = LoadRead(f, l + "attention_norm.weight", ""); mtp_mix.out = A; mtp_shortcut = LoadRead(f, l + "shortcut_moe_pre_norm.weight", ""); mtp_shortcut.out = B;
+     mtp_pre = LoadRead(f, l + "ffn_norm.weight", ""); mtp_pre.out = F; mtp_out = LoadRead(f, "mtp_norm.weight", ""); mtp_out.out = MH;
+     }
+-    embed = Upload<u16>(f.Bf16("tok_embeddings.weight", (std::size_t)VOCAB * D), (std::size_t)VOCAB * D);
++    if (embed_file) embed_host = f.Bf16("tok_embeddings.weight", (std::size_t)VOCAB * D);
++    else embed = Upload<u16>(f.Bf16("tok_embeddings.weight", (std::size_t)VOCAB * D), (std::size_t)VOCAB * D);
+     Check(hipHostFree(staging), "free"); std::erase(pinned, static_cast<void *>(staging)); staging = nullptr;
++    if (!embed_file) files.reset();   // unmaps the checkpoint, as before
+   }
+   void Scratch() {
+     const std::size_t C = chunk, pairs = C * TOPK, places = pairs + NE * 15, sub = std::min<std::size_t>(C, SUB);
+@@ -219,6 +223,7 @@ struct Engine::Impl {
+     gcount = Device<int>(NE); gstart = Device<int>(NE); glist = Device<int>(places); gblocks = Device<int4>(NE + pairs / 16 + 1); gn = Device<int>(1);
+     qi = Device<u8>(C * IH * ID); qw = Device<float>(C * IH); scores = Device<float>(sub * ctx); idx = Device<int>(sub * SEL); cnt = Device<int>(sub); probs = Device<float>(std::max(sub * SEL * QH, (std::size_t)MAXROWS * MAX_SPLITS * PART));
+     logits = Device<float>((std::size_t)MAXROWS * VOCAB); host_logits = Pinned<float>((std::size_t)MAXROWS * VOCAB); pid = Pinned<int>(C + MAXROWS); vid = Pinned<int>(MAXROWS);
++    if (embed_file) { erows = Pinned<u16>(C * D); iota = Pinned<int>(C); for (std::size_t i = 0; i < C; ++i) iota[i] = (int)i; }
+   }
+ 
+   // ---- Forward ----
+@@ -272,7 +277,11 @@ struct Engine::Impl {
+   // T tokens at p0: hidden states (after the final norm) to `hidden`.
+   void Run(Session &s, const int *tokens, int T, int p0, u16 *hidden) {
+     const Read none{}; const Write keep{}; readout.out = hidden; last = std::chrono::steady_clock::now();
+-    k_embed<<<T, 256, 0, q>>>(embed, tokens, S); Mark("embed"); Residual(nullptr, nullptr, keep, blocks[0].mix, blocks[0].shortcut, T);
++    if (embed_file) {   // the callers wait for the stream before the next pass, so erows is free again by then
++      for (int t = 0; t < T; ++t) { if ((unsigned)tokens[t] >= (unsigned)VOCAB) throw std::invalid_argument("nemochonk: token id out of range"); std::memcpy(erows + (std::size_t)t * D, embed_host + (std::size_t)tokens[t] * D, D * 2); }
++      embed_rows += T; k_embed<<<T, 256, 0, q>>>(erows, iota, S);
++    } else k_embed<<<T, 256, 0, q>>>(embed, tokens, S);
++    Mark("embed"); Residual(nullptr, nullptr, keep, blocks[0].mix, blocks[0].shortcut, T);
+     for (std::size_t i = 0; i < blocks.size(); ++i) {
+       const Block &b = blocks[i]; const Read &a = i + 1 < blocks.size() ? blocks[i + 1].mix : readout, &c = i + 1 < blocks.size() ? blocks[i + 1].shortcut : none;
+       if (b.gdp >= 0) RunGdp(gdp[b.gdp], s, b.gdp, T, p0); else RunMqa(mqa[b.mqa], s.kv[b.mqa], s.ik[b.mqa], s.is[b.mqa], T, p0);
+@@ -299,7 +308,9 @@ struct Engine::Impl {
+ };
+ 
+ Engine::Engine(const std::string &dir, int context, int chunk) : impl_(std::make_unique<Impl>()) {
+-  auto &m = *impl_; m.ctx = (context + KEYS - 1) / KEYS * KEYS; m.chunk = std::max(chunk, MAXROWS + 1); Check(hipStreamCreate(&m.q), "stream");
++  auto &m = *impl_; m.ctx = (context + KEYS - 1) / KEYS * KEYS; m.chunk = std::max(chunk, MAXROWS + 1);
++  if (m.embed_file && m.mtp) throw std::runtime_error("nemochonk: NEMOCHONK_EMBED=file needs NEMOCHONK_MTP=0 (the drafter reads the device table)");
++  Check(hipStreamCreate(&m.q), "stream");
+   m.Scratch(); const std::size_t scratch = m.bytes; m.LoadModel(dir); m.weights = m.bytes - scratch;
+ }
+ Engine::~Engine() {
+@@ -313,6 +324,8 @@ int Engine::vocab() const { return VOCAB; }
+ std::size_t Engine::weight_bytes() const { return impl_->weights; }
+ std::size_t Engine::scratch_bytes() const { return impl_->bytes - impl_->weights; }
+ bool Engine::mtp() const { return impl_->mtp; }
++HostRange Engine::embed_file() const { return {impl_->embed_host, impl_->embed_host ? (std::size_t)VOCAB * D * 2 : 0}; }
++std::size_t Engine::embed_rows() const { return impl_->embed_rows; }
+ 
+ namespace {
+ constexpr std::size_t GdpBytes = (std::size_t)GH * VD * KD * 4, RingBytes = (std::size_t)NGDP * RING * QKV * 2;
+diff --git a/src/engine.hpp b/src/engine.hpp
+index 0148b8ff8725e225fa4d4f4faeed9bbb99011a64..3fe110d5977877490ff0a481629d1a32e4674dfb 100644
+--- a/src/engine.hpp
++++ b/src/engine.hpp
+@@ -37,6 +37,16 @@ inline bool MtpFromEnv(const char *value) {
+   throw std::runtime_error("nemochonk: NEMOCHONK_MTP must be 0 or 1, not \"" + std::string(v) + "\"");
+ }
+ 
++// NEMOCHONK_EMBED: unset, empty or "device" uploads the token embeddings (default, 1.5 GiB of device memory). "file" leaves them in
++// the mapped checkpoint: a pass copies the rows of its tokens into pinned memory and the embedding kernel reads them there. The rows
++// are copied unchanged, so outputs are the same. It needs NEMOCHONK_MTP=0. Anything else throws std::runtime_error.
++inline bool EmbedFileFromEnv(const char *value) {
++  const std::string_view v = value ? value : "";
++  if (v.empty() || v == "device") return false;
++  if (v == "file") return true;
++  throw std::runtime_error("nemochonk: NEMOCHONK_EMBED must be device or file, not \"" + std::string(v) + "\"");
++}
++
+ // NEMOCHONK_CHUNK: prompt tokens per pass. Unset or empty keeps `fallback`; otherwise a whole number from 1 to 8192 (the engine
+ // uses at least 5). Scratch memory grows with it; outputs can differ in the last bits between chunk sizes, as batch shapes do.
+ inline int ChunkFromEnv(const char *value, int fallback) {
+@@ -49,6 +59,7 @@ inline int ChunkFromEnv(const char *value, int fallback) {
+ 
+ struct Session;
+ struct Memory { void *device; std::size_t bytes; };
++struct HostRange { const void *data; std::size_t bytes; };
+ 
+ class Engine {
+  public:
+@@ -58,6 +69,9 @@ class Engine {
+ 
+   int context() const; int chunk() const; int vocab() const;
+   bool mtp() const;   // false with NEMOCHONK_MTP=0: sessions then have no drafter rows, and their cached rows another layout
++  // With NEMOCHONK_EMBED=file: the mapped embedding table and the rows copied from it so far (for page-cache measurements);
++  // {nullptr, 0} and 0 otherwise.
++  HostRange embed_file() const; std::size_t embed_rows() const;
+   std::size_t weight_bytes() const; std::size_t scratch_bytes() const; std::size_t session_bytes() const;
+ 
+   Session *Create(); void Destroy(Session *);
+diff --git a/tests/options_test.cpp b/tests/options_test.cpp
+index 3712eec22b5fb00eddad9e49b565854e15b4a33e..9f1a9d04b9522757c45793e3fa9357623bb66993 100644
+--- a/tests/options_test.cpp
++++ b/tests/options_test.cpp
+@@ -1,10 +1,11 @@
+-// options_test: NEMOCHONK_DENSE4, NEMOCHONK_CHUNK and NEMOCHONK_MTP parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
++// options_test: NEMOCHONK_DENSE4, NEMOCHONK_CHUNK, NEMOCHONK_MTP and NEMOCHONK_EMBED parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
+ #include <cstdio>
+ #include <stdexcept>
+ 
+ #include "../src/engine.hpp"
+ using gufo::models::nemochonk::ChunkFromEnv;
+ using gufo::models::nemochonk::Dense4Mode;
++using gufo::models::nemochonk::EmbedFileFromEnv;
+ using gufo::models::nemochonk::MtpFromEnv;
+ int main() {
+   int fails = 0;
+@@ -20,6 +21,10 @@ int main() {
+   mtp(nullptr, true); mtp("", true); mtp("1", true); mtp("0", false);
+   for (const char *bad : {"off", "false", "2", " 0", "0 ", "no"})
+     try { MtpFromEnv(bad); ++fails; std::printf("FAIL accepted mtp \"%s\"\n", bad); } catch (const std::runtime_error &) {}
++  const auto embed = [&](const char *v, bool file) { if (EmbedFileFromEnv(v) != file) { ++fails; std::printf("FAIL embed %s\n", v ? v : "(unset)"); } };
++  embed(nullptr, false); embed("", false); embed("device", false); embed("file", true);
++  for (const char *bad : {"0", "1", "File", "mmap", " file", "file "})
++    try { EmbedFileFromEnv(bad); ++fails; std::printf("FAIL accepted embed \"%s\"\n", bad); } catch (const std::runtime_error &) {}
+   std::printf("%s\n", fails ? "options_test: FAILED" : "options_test: ok");
+   return fails != 0;
+ }

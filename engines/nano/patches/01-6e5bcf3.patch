@@ -1,0 +1,124 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4d2addb2559e20fa59e229e8c1fae28ccfe1e16d..462a15efc6a5e7fae4576bddb7a1599d0c47d7ba 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,7 @@
+ 
+ ## Unreleased
+ 
++- `NEMOCHONK_CHUNK` sets the prompt chunk for `gufo serve` too (it was a constant of 2,048 there; the test tool already read it). Unset or empty keeps 2,048; a whole number from 1 to 8,192 is taken, anything else stops the engine with an error. A smaller chunk needs less scratch memory: 668 MiB at 2,048, 245 MiB at 512 and 174 MiB at 256, computed for `--context 32768`. Its effect on prefill speed is not measured. `tests/options_test.cpp` covers the parsing.
+ - README: states exactly when the 4-bit copy is used: every batch of 1 to 4 tokens, which includes a prompt chunk of 1 to 4 tokens, not decode alone. Checked with prompts ending in chunks of 1, 2, 3 and 4 tokens: only the logprobs computed in that final chunk change, everything before it is byte-identical to 8 bits, and drafted text matches undrafted text on all runs. The 92.7% agreement figure is labelled as the separate `sim` measurement.
+ - `tests/oracle.cpp`: `NEMOCHONK_CHUNK` sets the prompt chunk, for these checks.
+ 
+diff --git a/README.md b/README.md
+index 0b04d9f052a3508b6d4733441596a1ec81e36a2f..7bf627aff3767734b002fe42b7d5074977b7b91f 100644
+--- a/README.md
++++ b/README.md
+@@ -84,6 +84,10 @@ Tokens/s, 8-bit → 4-bit.
+ 
+ It costs some accuracy. In a separate measurement with the 4-bit values used in every batch (`sim`), the longest test prompt (4,651 tokens) scores 0.94% worse perplexity than vLLM (0.73% at 8 bits), and the top choice matches vLLM at 92.7% of positions (95.9% at 8 bits). With the option as shipped, greedy text matches vLLM for all 16 tokens on 3 of the 4 test prompts, and drafted text matches undrafted text on all 12 runs. The attention output projections and the output head stay at 8 bits: at 4 bits, either set of output projections alone made the long prompt's perplexity more than 50% worse (with a plain max/7 scale), and the head lowered top-choice agreement. `NEMOCHONK_DENSE4=sim` puts the 4-bit values into every path, for checking quality. Unset, empty or `0` keeps 8 bits; any other value stops the engine with an error.
+ 
++### Smaller prompt chunks
++
++`NEMOCHONK_CHUNK=512` (a whole number from 1 to 8,192, default 2,048) sets how many prompt tokens one pass reads. Scratch memory shrinks with it, computed for `--context 32768`: 668 MiB at 2,048, 245 MiB at 512, 174 MiB at 256. Prefill speed at other chunk sizes is not measured, and outputs can differ in the last bits between chunk sizes.
++
+ ## Limits
+ 
+ - **gfx1151 only.** The kernels use RDNA 3.5 WMMA instructions and were written for this chip.
+diff --git a/src/engine.hpp b/src/engine.hpp
+index a61520525839f27b919317270f48f4fce1e98844..887fb85c9b6493f8feb311709073a414596c3159 100644
+--- a/src/engine.hpp
++++ b/src/engine.hpp
+@@ -1,5 +1,6 @@
+ // NemoChonk (Mistral 5 Nano) on one gfx1151 GPU: weights, sessions and forward passes. One engine per process; callers serialize calls.
+ #pragma once
++#include <charconv>
+ #include <cstddef>
+ #include <cstdint>
+ #include <functional>
+@@ -27,6 +28,16 @@ inline int Dense4Mode(const char *value) {
+   throw std::runtime_error("nemochonk: NEMOCHONK_DENSE4 must be 0, 1 or sim, not \"" + std::string(v) + "\"");
+ }
+ 
++// NEMOCHONK_CHUNK: prompt tokens per pass. Unset or empty keeps `fallback`; otherwise a whole number from 1 to 8192 (the engine
++// uses at least 5). Scratch memory grows with it; outputs can differ in the last bits between chunk sizes, as batch shapes do.
++inline int ChunkFromEnv(const char *value, int fallback) {
++  const std::string_view v = value ? value : "";
++  if (v.empty()) return fallback;
++  int n = 0; const auto r = std::from_chars(v.data(), v.data() + v.size(), n);
++  if (r.ec != std::errc{} || r.ptr != v.data() + v.size() || n < 1 || n > 8192) throw std::runtime_error("nemochonk: NEMOCHONK_CHUNK must be a whole number from 1 to 8192, not \"" + std::string(v) + "\"");
++  return n;
++}
++
+ struct Session;
+ struct Memory { void *device; std::size_t bytes; };
+ 
+diff --git a/src/runner.cpp b/src/runner.cpp
+index 4bc045f8aee8e814d0a6ef473912e5c42c15f74d..97f4c7c090da97882c0addd133e63db196d62007 100644
+--- a/src/runner.cpp
++++ b/src/runner.cpp
+@@ -6,6 +6,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <functional>
+ #include <gufo/ext/adapter.hpp>
+@@ -35,7 +36,7 @@ using cache::TransferResult;
+ 
+ constexpr std::string_view kModelId = "NemoChonk-Nano-95B-A7B", kStateAbi = "nemochonk-state-v1";
+ constexpr std::uint32_t kDefaultContext = 32768;
+-constexpr int kChunk = 2048;   // prompt tokens per pass
++constexpr int kChunk = 2048;   // prompt tokens per pass, unless NEMOCHONK_CHUNK sets another
+ 
+ void Check(hipError_t result) {
+   if (result != hipSuccess) throw std::runtime_error(std::string("nemochonk: ") + hipGetErrorString(result));
+@@ -688,7 +689,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(const ext::TextRunnerOptions&
+     if (options.session_count == 0) throw std::invalid_argument("at least one session is needed");
+     const int drafts = spec.backend == ext::TextSpeculativeBackend::kMtp ? std::clamp(static_cast<int>(spec.max_draft_tokens), 1, kMaxDrafts) : 0;
+     auto tokenizer = std::make_unique<Tokenizer>((std::filesystem::path(options.model_path) / "tekken.json").string());
+-    auto engine = std::make_unique<Engine>(options.model_path, static_cast<int>(options.max_context ? options.max_context : kDefaultContext), kChunk);
++    auto engine = std::make_unique<Engine>(options.model_path, static_cast<int>(options.max_context ? options.max_context : kDefaultContext), ChunkFromEnv(std::getenv("NEMOCHONK_CHUNK"), kChunk));
+     if (static_cast<std::size_t>(engine->vocab()) != tokenizer->size()) throw std::runtime_error("the tokenizer and the model differ in size");
+     return std::make_shared<Runner>(std::move(tokenizer), std::move(engine), options.session_count, drafts, options.disk_cache.model_artifact_fingerprint);
+   } catch (const std::exception& e) {
+diff --git a/tests/options_test.cpp b/tests/options_test.cpp
+index 6b440a5dd958be7ecb5f26d9831fadb322d37565..a03448f9dd2ba112ebc67b2ef00c7c95c734a772 100644
+--- a/tests/options_test.cpp
++++ b/tests/options_test.cpp
+@@ -1,8 +1,9 @@
+-// options_test: NEMOCHONK_DENSE4 parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
++// options_test: NEMOCHONK_DENSE4 and NEMOCHONK_CHUNK parsing. c++ -std=c++23 tests/options_test.cpp -o options_test && ./options_test
+ #include <cstdio>
+ #include <stdexcept>
+ 
+ #include "../src/engine.hpp"
++using gufo::models::nemochonk::ChunkFromEnv;
+ using gufo::models::nemochonk::Dense4Mode;
+ int main() {
+   int fails = 0;
+@@ -10,6 +11,10 @@ int main() {
+   want(nullptr, 0); want("", 0); want("0", 0); want("1", 1); want("sim", 2);
+   for (const char *bad : {"2", "true", "SIM", " 1", "1 ", "on"})
+     try { Dense4Mode(bad); ++fails; std::printf("FAIL accepted \"%s\"\n", bad); } catch (const std::runtime_error &) {}
++  const auto chunk = [&](const char *v, int n) { if (ChunkFromEnv(v, 2048) != n) { ++fails; std::printf("FAIL chunk %s\n", v ? v : "(unset)"); } };
++  chunk(nullptr, 2048); chunk("", 2048); chunk("1", 1); chunk("256", 256); chunk("8192", 8192);
++  for (const char *bad : {"0", "-1", "8193", "256k", " 256", "256 ", "0x100", "2e3"})
++    try { ChunkFromEnv(bad, 2048); ++fails; std::printf("FAIL accepted chunk \"%s\"\n", bad); } catch (const std::runtime_error &) {}
+   std::printf("%s\n", fails ? "options_test: FAILED" : "options_test: ok");
+   return fails != 0;
+ }
+diff --git a/tests/oracle.cpp b/tests/oracle.cpp
+index ce3c65c18bef55dc8657ba7f63dfda69668896de..a5159510aa94d8ddf64d95ffbbf16f69a2934af9 100644
+--- a/tests/oracle.cpp
++++ b/tests/oracle.cpp
+@@ -42,7 +42,7 @@ static int Greedy(Engine &e, Session *s, Engine::Logits l, int n, int drafts, st
+   return steps;
+ }
+ int main(int argc, char **argv) try {
+-  std::setvbuf(stdout, nullptr, _IOLBF, 0); const bool bench = argc > 4; auto t0 = Clock::now(); Engine e(argv[1], std::getenv("NEMOCHONK_CONTEXT") ? std::atoi(std::getenv("NEMOCHONK_CONTEXT")) : 16384, std::getenv("NEMOCHONK_CHUNK") ? std::atoi(std::getenv("NEMOCHONK_CHUNK")) : 2048);
++  std::setvbuf(stdout, nullptr, _IOLBF, 0); const bool bench = argc > 4; auto t0 = Clock::now(); Engine e(argv[1], std::getenv("NEMOCHONK_CONTEXT") ? std::atoi(std::getenv("NEMOCHONK_CONTEXT")) : 16384, ChunkFromEnv(std::getenv("NEMOCHONK_CHUNK"), 2048));
+   std::printf("loaded in %.1f s: weights %.2f GB, scratch %.2f GB, session %.3f GB\n", Ms(t0) / 1e3, e.weight_bytes() / 1e9, e.scratch_bytes() / 1e9, e.session_bytes() / 1e9);
+   Session *s = e.Create(); std::ifstream in(argv[2]); std::ofstream out(argv[3]); std::string line; bool first = true; const int V = e.vocab(); std::vector<int> longest;
+   if (argc > 7 && std::string(argv[4]) == "profile") {

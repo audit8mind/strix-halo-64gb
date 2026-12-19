@@ -1,0 +1,329 @@
+diff --git a/src/engine.hpp b/src/engine.hpp
+index 3fe110d5977877490ff0a481629d1a32e4674dfb..e9238a93b03839d0ec50dd357c7229f13b177b26 100644
+--- a/src/engine.hpp
++++ b/src/engine.hpp
+@@ -15,6 +15,7 @@ namespace gufo::models::nemochonk {
+ 
+ // Mixers: M gated DeltaProduct, * sparse MQA. Feed-forward: E latent mixture of experts, - dense.
+ inline constexpr std::string_view kLayerPattern = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-";
++#define NEMOCHONK_HAS_OPTIONS 1   // NEMOCHONK_MTP, NEMOCHONK_EMBED and Engine::embed_file(): tests/variant_probe.cpp asks
+ inline constexpr int kMaxDrafts = 3;   // the depth the MTP layer was trained for
+ inline constexpr int kServeDrafts = 2;  // fastest at 128-12000 tokens of context in the 2026-12-17 bench (3 drafts was 1-7% slower)
+ 
+diff --git a/tests/compare_probe.py b/tests/compare_probe.py
+new file mode 100755
+index 0000000000000000000000000000000000000000..fa2981045baf8b71aa1abc631fada7640185e279
+--- /dev/null
++++ b/tests/compare_probe.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++"""compare_probe.py A B: compares two outputs of tests/variant_probe (prefixes A and B, each with .rows.tsv, .top.jsonl, .f32, .json).
++
++Per prompt it reports how many logit rows are bit for bit the same, where the most likely token differs, the largest differences
++of the top logit, of the log-sum-exp and of the log-probabilities of tokens both runs have among their 20 most likely, whether
++the greedy tokens agree, and, for the rows kept whole, the largest and the mean absolute difference over the vocabulary.
++Exit status 0 when every row is bit-identical, 1 otherwise. Standard library only."""
++import array, collections, json, sys
++
++
++def rows(prefix):
++    out = collections.OrderedDict()
++    with open(prefix + '.rows.tsv') as f:
++        head = f.readline().rstrip('\n').split('\t')
++        for line in f:
++            r = dict(zip(head, line.rstrip('\n').split('\t')))
++            out[(r['prompt'], r['kind'], int(r['position']))] = r
++    return out
++
++
++def tops(prefix):
++    out = {}
++    with open(prefix + '.top.jsonl') as f:
++        for line in f:
++            r = json.loads(line)
++            out[(r['prompt'], r['kind'], r['position'])] = {t: lp for t, lp in r['top']}
++    return out
++
++
++def whole(prefix, offset, vocab):
++    a = array.array('f')
++    with open(prefix + '.f32', 'rb') as f:
++        f.seek(offset)
++        a.frombytes(f.read(vocab * 4))
++    return a
++
++
++def main(a, b):
++    ja, jb = json.load(open(a + '.json')), json.load(open(b + '.json'))
++    ra, rb, ta, tb = rows(a), rows(b), tops(a), tops(b)
++    vocab = ja['vocab']
++    print(f'A {a}: context {ja["context"]}, chunk {ja["chunk"]}, weights {ja["weight_bytes"]:,} B, scratch {ja["scratch_bytes"]:,} B, session {ja["session_bytes"]:,} B')
++    print(f'B {b}: context {jb["context"]}, chunk {jb["chunk"]}, weights {jb["weight_bytes"]:,} B, scratch {jb["scratch_bytes"]:,} B, session {jb["session_bytes"]:,} B')
++    if set(ra) != set(rb):
++        print(f'positions differ: only in A {len(set(ra) - set(rb))}, only in B {len(set(rb) - set(ra))}')
++    stats = collections.OrderedDict()
++    for key in ra:
++        if key not in rb:
++            continue
++        x, y = ra[key], rb[key]
++        s = stats.setdefault((key[0], key[1]), dict(n=0, same=0, argmax=0, d_top=0.0, d_lse=0.0, d_lp=0.0, overlap=20, raw=0, raw_max=0.0, raw_mean=0.0, raw_same=0, first=None))
++        s['n'] += 1
++        s['same'] += x['hash'] == y['hash']
++        if x['argmax'] == y['argmax']:
++            s['argmax'] += 1
++        elif s['first'] is None:
++            s['first'] = key[2]
++        s['d_top'] = max(s['d_top'], abs(float(x['top_logit']) - float(y['top_logit'])))
++        s['d_lse'] = max(s['d_lse'], abs(float(x['logsumexp']) - float(y['logsumexp'])))
++        common = set(ta[key]) & set(tb[key])
++        s['overlap'] = min(s['overlap'], len(common))
++        s['d_lp'] = max([s['d_lp']] + [abs(ta[key][t] - tb[key][t]) for t in common])
++        if int(x['raw_offset']) >= 0 and int(y['raw_offset']) >= 0:
++            u, v = whole(a, int(x['raw_offset']), vocab), whole(b, int(y['raw_offset']), vocab)
++            d = [abs(p - q) for p, q in zip(u, v)]
++            s['raw'] += 1
++            s['raw_same'] += u == v
++            s['raw_max'] = max(s['raw_max'], max(d))
++            s['raw_mean'] = max(s['raw_mean'], sum(d) / len(d))
++    all_same = True
++    print(f'{"prompt":10s} {"kind":6s} {"rows":>5s} {"identical":>9s} {"same top":>8s} {"max d top logit":>15s} {"max d lse":>11s} {"max d logprob":>13s} {"min overlap":>11s} {"whole rows":>10s} {"max |d|":>10s} {"mean |d|":>10s}')
++    for (prompt, kind), s in stats.items():
++        all_same &= s['same'] == s['n']
++        print(f'{prompt:10s} {kind:6s} {s["n"]:5d} {s["same"]:9d} {s["argmax"]:8d} {s["d_top"]:15.3e} {s["d_lse"]:11.3e} {s["d_lp"]:13.3e} {s["overlap"]:11d} '
++              f'{s["raw_same"]:4d}/{s["raw"]:<5d} {s["raw_max"]:10.3e} {s["raw_mean"]:10.3e}' + (f'   first other top token at position {s["first"]}' if s['first'] is not None else ''))
++    ga = {p['name']: p['generated'] for p in ja['prompts']}
++    gb = {p['name']: p['generated'] for p in jb['prompts']}
++    for name in ga:
++        if name in gb:
++            same = next((i for i, (p, q) in enumerate(zip(ga[name], gb[name])) if p != q), min(len(ga[name]), len(gb[name])))
++            print(f'greedy {name}: {same} of {len(ga[name])} tokens the same' + ('' if same == len(ga[name]) else f' (first difference at generated token {same})'))
++    print('verdict:', 'every row bit-identical' if all_same else 'rows differ')
++    return 0 if all_same else 1
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 3:
++        sys.exit(__doc__)
++    sys.exit(main(sys.argv[1], sys.argv[2]))
+diff --git a/tests/make_prompts.sh b/tests/make_prompts.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..19b44791e2ddcf2e28bf72ba03ba48d2aa7f7745
+--- /dev/null
++++ b/tests/make_prompts.sh
+@@ -0,0 +1,18 @@
++#!/bin/sh
++# make_prompts.sh TOKENIZE TEKKEN OUT: the prompt file of the variant comparison. Texts are tests/prompts/*.txt and, for the long
++# ones, this repository's own README.md and CHANGELOG.md, so every checkout of one commit makes the same file.
++#   short, code, deutsch  plain text of a few dozen tokens: one small chunk
++#   chat                  the chat format, written with its control tokens
++#   t257                  one token more than a chunk of 256: the last chunk is a batch of 1 (the small-batch kernels)
++#   t600                  two chunks of 256 and a rest
++#   t3000                 crosses 2,048 positions, where the attention layers start to select their keys
++set -eu
++T=$1; K=$2; OUT=$3; D=$(dirname "$0")
++: > "$OUT"
++for n in short code deutsch; do "$T" "$K" "$n" --bos < "$D/prompts/$n.txt" >> "$OUT"; done
++"$T" "$K" chat --bos --raw < "$D/prompts/chat.txt" >> "$OUT"
++cat "$D/../README.md" "$D/../CHANGELOG.md" > "$OUT.long.txt"
++"$T" "$K" t257 --bos --max 257 < "$OUT.long.txt" >> "$OUT"
++"$T" "$K" t600 --bos --max 600 < "$OUT.long.txt" >> "$OUT"
++cat "$OUT.long.txt" "$OUT.long.txt" | "$T" "$K" t3000 --bos --max 3000 >> "$OUT"
++rm -f "$OUT.long.txt"
+diff --git a/tests/prompts/chat.txt b/tests/prompts/chat.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4db65dbb38efaf34fddd40b739f79ff2b21054c
+--- /dev/null
++++ b/tests/prompts/chat.txt
+@@ -0,0 +1 @@
++[SYSTEM_PROMPT]You answer briefly and only with what was asked.[/SYSTEM_PROMPT][MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]Which is larger, 17 * 23 or 19 * 21? Give both products.[/INST]
+diff --git a/tests/prompts/code.txt b/tests/prompts/code.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e68428a807ffa606265c6aa1b08abc277da255a
+--- /dev/null
++++ b/tests/prompts/code.txt
+@@ -0,0 +1,10 @@
++def median(values):
++    """Return the median of a non-empty list of numbers."""
++    ordered = sorted(values)
++    middle = len(ordered) // 2
++    if len(ordered) % 2:
++        return ordered[middle]
++    return (ordered[middle - 1] + ordered[middle]) / 2
++
++
++print(median([7, 1, 4, 9, 3]))
+diff --git a/tests/prompts/deutsch.txt b/tests/prompts/deutsch.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..68ef61c27f8ae3fea4e8a66fa3ed7e341918a85d
+--- /dev/null
++++ b/tests/prompts/deutsch.txt
+@@ -0,0 +1 @@
++Am Morgen lag Nebel über dem See. Die Fähre nach Meersburg fuhr trotzdem pünktlich um 7.42 Uhr ab, mit vierzehn Fahrgästen, zwei Velos und einem Hund, der die ganze Überfahrt lang am Bug stand.
+diff --git a/tests/prompts/short.txt b/tests/prompts/short.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..d9ddaab5689b0f9f873ffb2626425164e6e757a1
+--- /dev/null
++++ b/tests/prompts/short.txt
+@@ -0,0 +1 @@
++The lighthouse keeper counted the ships that passed in the night: three trawlers, one ferry and a sailing boat without lights.
+diff --git a/tests/tokenize.cpp b/tests/tokenize.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1ab8224771fee0864a1f32a9809aec315c93c6e
+--- /dev/null
++++ b/tests/tokenize.cpp
+@@ -0,0 +1,24 @@
++// tokenize TEKKEN NAME [--raw] [--bos] [--max N] < text: one prompt line "NAME id id ..." for the test tools, from standard input.
++// Plain mode encodes the text as it is. --raw turns the spellings of control tokens ([INST], [/INST], ...) into those tokens,
++// --bos puts the begin-of-sequence token first, --max N cuts the prompt to N tokens.
++#include <cstdio>
++#include <cstdlib>
++#include <iostream>
++#include <iterator>
++#include <string>
++
++#include "../src/text.hpp"
++
++using namespace gufo::models::nemochonk;
++int main(int argc, char **argv) try {
++  if (argc < 3) { std::fprintf(stderr, "usage: tokenize TEKKEN NAME [--raw] [--bos] [--max N] < text\n"); return 2; }
++  bool raw = false, bos = false; std::size_t max = 0;
++  for (int i = 3; i < argc; ++i) { const std::string a = argv[i]; if (a == "--raw") raw = true; else if (a == "--bos") bos = true; else if (a == "--max" && i + 1 < argc) max = std::strtoul(argv[++i], nullptr, 10); else { std::fprintf(stderr, "tokenize: unknown argument %s\n", argv[i]); return 2; } }
++  const Tokenizer tok(argv[1]); const std::string text{std::istreambuf_iterator<char>(std::cin), {}};
++  std::vector<std::int32_t> ids; if (bos) ids.push_back(kBos);
++  if (raw) { const auto more = tok.EncodeRaw(text); ids.insert(ids.end(), more.begin(), more.end()); } else tok.Encode(text, &ids);
++  if (max && ids.size() > max) ids.resize(max);
++  std::printf("%s", argv[2]); for (const auto id : ids) std::printf(" %d", id); std::printf("\n");
++  std::fprintf(stderr, "%s: %zu tokens\n", argv[2], ids.size());
++  return 0;
++} catch (const std::exception &x) { std::fprintf(stderr, "%s\n", x.what()); return 1; }
+diff --git a/tests/variant_probe.cpp b/tests/variant_probe.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4aace04b8fb835cdb0792a039f2cf5bb2b534866
+--- /dev/null
++++ b/tests/variant_probe.cpp
+@@ -0,0 +1,125 @@
++// variant_probe DIR PROMPTS OUT [GEN]: runs each prompt ("name id id ...") through the engine and writes what two builds, or two
++// option sets, of this engine can be compared by:
++//   OUT.rows.tsv   a line per position: the most likely token, its logit, the log-sum-exp and a hash of the whole logit row;
++//   OUT.top.jsonl  per position the 20 most likely tokens with their log-probabilities;
++//   OUT.f32        whole logit rows, raw float32: the last KEEP prompt positions and every generated token;
++//   OUT.json       sizes, memory before and after loading, times and counters.
++// After a prompt it generates GEN greedy tokens (default 32), one at a time and without drafts, so every build can do it.
++// It uses only what the engine offered at upstream 5d2322a, so it builds against that tree as well as against this branch.
++// NEMOCHONK_CONTEXT (default 4096) and NEMOCHONK_CHUNK (default 256) set the engine; NEMOCHONK_KEEP (default 4) the rows kept whole.
++#include <sys/mman.h>
++#include <sys/resource.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <functional>
++#include <numeric>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#include "engine.hpp"   // build with -I <tree>/src: the tree decides which engine this probe is for
++
++using namespace gufo::models::nemochonk;
++using Clock = std::chrono::steady_clock;
++static double Ms(Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); }
++static int EnvInt(const char *name, int fallback) { const char *v = std::getenv(name); return v && *v ? std::atoi(v) : fallback; }
++
++// Every bit of the row counts: 8 bytes at a time, multiply and fold.
++static unsigned long long Hash(const float *x, std::size_t n) {
++  unsigned long long h = 0x9E3779B97F4A7C15ull; const auto *p = reinterpret_cast<const unsigned char *>(x);
++  for (std::size_t i = 0; i + 8 <= n * 4; i += 8) { unsigned long long w; std::memcpy(&w, p + i, 8); h = (h ^ w) * 0xFF51AFD7ED558CCDull; h ^= h >> 32; }
++  return h;
++}
++static long long FileNumber(const char *path, const char *key) {   // "key: value" or "key value" lines; a lone number without a key
++  std::ifstream in(path); std::string line;
++  while (std::getline(in, line)) {
++    if (!*key) return std::atoll(line.c_str());
++    if (line.rfind(key, 0) == 0) return std::atoll(line.c_str() + std::strlen(key) + (line[std::strlen(key)] == ':' ? 1 : 0));
++  }
++  return -1;
++}
++static long long GttUsed() {
++  for (int card = 0; card < 4; ++card) { const std::string p = "/sys/class/drm/card" + std::to_string(card) + "/device/mem_info_gtt_used"; const long long v = FileNumber(p.c_str(), ""); if (v >= 0) return v; }
++  return -1;
++}
++struct Host { long long available_kb, gtt_used, minflt, majflt, read_bytes; };
++static Host Sample() {
++  rusage u{}; getrusage(RUSAGE_SELF, &u);
++  return {FileNumber("/proc/meminfo", "MemAvailable"), GttUsed(), u.ru_minflt, u.ru_majflt, FileNumber("/proc/self/io", "read_bytes")};
++}
++static std::string Json(const char *name, const Host &h) {
++  char b[256]; std::snprintf(b, sizeof b, "\"%s\": {\"mem_available_kb\": %lld, \"gtt_used_bytes\": %lld, \"minflt\": %lld, \"majflt\": %lld, \"read_bytes\": %lld}", name, h.available_kb, h.gtt_used, h.minflt, h.majflt, h.read_bytes);
++  return b;
++}
++// Pages of a mapped range that are in memory now; -1 if the range is not ours to ask about.
++static long long Resident(const void *data, std::size_t bytes) {
++  if (!data || !bytes) return -1;
++  const std::size_t page = sysconf(_SC_PAGESIZE); const auto begin = reinterpret_cast<std::uintptr_t>(data) / page * page, end = reinterpret_cast<std::uintptr_t>(data) + bytes;
++  std::vector<unsigned char> v((end - begin + page - 1) / page); if (mincore(reinterpret_cast<void *>(begin), end - begin, v.data())) return -1;
++  long long n = 0; for (const auto x : v) n += x & 1; return n;
++}
++
++int main(int argc, char **argv) try {
++  if (argc < 4) { std::fprintf(stderr, "usage: variant_probe DIR PROMPTS OUT [GEN]\n"); return 2; }
++  std::setvbuf(stdout, nullptr, _IOLBF, 0);
++  const int context = EnvInt("NEMOCHONK_CONTEXT", 4096), chunk = EnvInt("NEMOCHONK_CHUNK", 256), keep = EnvInt("NEMOCHONK_KEEP", 4), gen = argc > 4 ? std::atoi(argv[4]) : 32;
++  const std::string out = argv[3]; const Host before = Sample(); auto t0 = Clock::now();
++  Engine e(argv[1], context, chunk); const double load_ms = Ms(t0); const Host loaded = Sample(); const int V = e.vocab();
++  Session *s = e.Create(); const Host session = Sample();
++  std::printf("loaded in %.1f s: weights %zu, scratch %zu, session %zu bytes; context %d, chunk %d\n", load_ms / 1e3, e.weight_bytes(), e.scratch_bytes(), e.session_bytes(), e.context(), e.chunk());
++  const void *table = nullptr; std::size_t table_bytes = 0;
++#ifdef NEMOCHONK_HAS_OPTIONS
++  table = e.embed_file().data; table_bytes = e.embed_file().bytes;
++#endif
++  std::ofstream rows(out + ".rows.tsv"), top(out + ".top.jsonl"), raw(out + ".f32", std::ios::binary), summary(out + ".json"); long long raw_at = 0;
++  rows << "prompt\tkind\tposition\ttoken\targmax\ttop_logit\tlogsumexp\thash\traw_offset\n";
++  summary << "{\"context\": " << e.context() << ", \"chunk\": " << e.chunk() << ", \"vocab\": " << V << ", \"gen\": " << gen << ", \"keep\": " << keep
++          << ", \"weight_bytes\": " << e.weight_bytes() << ", \"scratch_bytes\": " << e.scratch_bytes() << ", \"session_bytes\": " << e.session_bytes()
++          << ", \"load_ms\": " << load_ms << ", \"embed_table_bytes\": " << table_bytes << ", \"embed_table_resident_pages_after_load\": " << Resident(table, table_bytes)
++          << ", " << Json("before", before) << ", " << Json("loaded", loaded) << ", " << Json("with_session", session) << ", \"prompts\": [";
++  std::vector<int> order(V);
++  // One position: `token` is the input there, `x` the logits after it.
++  const auto record = [&](const std::string &name, const char *kind, int position, int token, const float *x, bool whole) {
++    const float topv = *std::max_element(x, x + V); double z = 0; for (int i = 0; i < V; ++i) z += std::exp((double)x[i] - topv); const double lse = std::log(z) + topv;
++    std::iota(order.begin(), order.end(), 0); std::partial_sort(order.begin(), order.begin() + 20, order.end(), [&](int a, int b) { return x[a] != x[b] ? x[a] > x[b] : a < b; });
++    char b[160]; std::snprintf(b, sizeof b, "%s\t%s\t%d\t%d\t%d\t%.9g\t%.12g\t%016llx\t%lld\n", name.c_str(), kind, position, token, order[0], topv, lse, Hash(x, V), whole ? raw_at : -1LL); rows << b;
++    top << "{\"prompt\": \"" << name << "\", \"kind\": \"" << kind << "\", \"position\": " << position << ", \"top\": [";
++    for (int i = 0; i < 20; ++i) { std::snprintf(b, sizeof b, "%s[%d, %.9g]", i ? ", " : "", order[i], x[order[i]] - lse); top << b; }
++    top << "]}\n";
++    if (whole) { raw.write(reinterpret_cast<const char *>(x), (std::streamsize)V * 4); raw_at += (long long)V * 4; }
++    return order[0];
++  };
++  std::ifstream in(argv[2]); std::string line; bool first = true;
++  while (std::getline(in, line)) {
++    std::istringstream is(line); std::string name; is >> name; std::vector<int> ids; for (int i; is >> i;) ids.push_back(i);
++    if (name.empty() || ids.empty()) continue;
++    if ((int)ids.size() + gen > e.context()) { std::printf("%s: %zu tokens do not fit the context with %d generated, skipped\n", name.c_str(), ids.size(), gen); continue; }
++    const int N = ids.size(); const Host h0 = Sample(); const long long res0 = Resident(table, table_bytes); Engine::Logits l; e.Reset(s); t0 = Clock::now();
++    for (int o = 0; o < N; o += e.chunk()) {
++      const int n = std::min(e.chunk(), N - o);
++      e.Append(s, std::span<const int>(ids).subspan(o, n), &l, [&](int i, const float *x) { record(name, "prompt", o + i, ids[o + i], x, o + i >= N - keep); });
++    }
++    const double prompt_ms = Ms(t0); const Host h1 = Sample(); std::vector<int> made; int next = (int)(std::max_element(l.begin(), l.end()) - l.begin()); t0 = Clock::now();
++    for (int i = 0; i < gen; ++i) { made.push_back(next); const int t[1] = {next}; e.Append(s, t, &l); next = record(name, "gen", N + i, t[0], l.data(), true); }
++    const double gen_ms = Ms(t0); const Host h2 = Sample();
++    std::printf("%s: %d tokens in %.0f ms (%.0f tok/s, with a head pass per 4 positions); %d generated in %.0f ms (%.1f tok/s)\n", name.c_str(), N, prompt_ms, N / prompt_ms * 1e3, gen, gen_ms, gen / gen_ms * 1e3);
++    summary << (first ? "" : ", ") << "{\"name\": \"" << name << "\", \"tokens\": " << N << ", \"prompt_ms\": " << prompt_ms << ", \"gen_ms\": " << gen_ms << ", \"generated\": [";
++    for (std::size_t i = 0; i < made.size(); ++i) summary << (i ? ", " : "") << made[i];
++    summary << "], \"embed_table_resident_pages_before\": " << res0 << ", \"embed_table_resident_pages_after\": " << Resident(table, table_bytes)
++            << ", " << Json("before", h0) << ", " << Json("after_prompt", h1) << ", " << Json("after_gen", h2) << "}";
++    first = false;
++  }
++  std::size_t gathered = 0;
++#ifdef NEMOCHONK_HAS_OPTIONS
++  gathered = e.embed_rows();
++#endif
++  summary << "], \"embed_rows_copied\": " << gathered << ", " << Json("end", Sample()) << "}\n";
++  e.Destroy(s); return 0;
++} catch (const std::exception &x) { std::fprintf(stderr, "%s\n", x.what()); return 1; }
