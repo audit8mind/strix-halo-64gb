@@ -11,7 +11,7 @@ import time
 LOCK = json.loads((Path(__file__).resolve().parents[1] / "sources.json").read_text())
 PROFILES = {"nano192": "nano", "nano128": "nano", "nano256": "nano", "nano128off": "nano",
             "swift": "swift", "swift384": "swift", "bf16": "bf16",
-            "old": "replay", "new": "replay"}
+            "old": "replay", "new": "replay", "glimmer": "glimmer"}
 
 
 def build(profile):
@@ -22,12 +22,26 @@ def command(profile, root, image=None):
     group = PROFILES[profile]
     nano = group == "nano"
     replay = group == "replay"
-    spec = LOCK["nano_image" if nano else "gufo_replay" if replay else "gufo_storage_reference"]
+    if nano or group == "glimmer":
+        spec = LOCK["nano_image"]
+    else:
+        spec = LOCK["gufo_replay" if replay else "gufo_storage_reference"]
     cache = root / "cache" / profile
     args = ["podman", "run", "--rm", "--pull=never", "--name", f"halo64-{profile}",
             "--network=host", "--userns=keep-id:uid=1000,gid=1000", "--device", "/dev/kfd",
-            "--device", "/dev/dri", "--group-add", "keep-groups", "--ulimit", "memlock=-1",
-            "-v", f"{cache}:/cache"]
+            "--device", "/dev/dri", "--group-add", "keep-groups", "--ulimit", "memlock=-1"]
+    if group == "glimmer":
+        args += ["--security-opt", "no-new-privileges", "--cap-drop=all", "-e", "HIP_VISIBLE_DEVICES=0",
+                 "-v", f"{root / 'glimmer-build/build/gufo'}:/eval/gufo:ro",
+                 "-v", f"{root / group / 'model'}:/eval/model:ro",
+                 "-v", f"{root / group / 'assistant'}:/eval/assistant:ro",
+                 image or spec["ref"], "/eval/gufo", "serve", "llm", "--host", "127.0.0.1", "--port", "8080",
+                 "--model", "/eval/model", "--served-model-name", "glimmer-15",
+                 "--speculative", "dflash2", "--dflash-model", "/eval/assistant",
+                 "--sessions", "4", "--context", "524288", "--reasoning-effort", "high",
+                 "--cache-ram-bytes", "3221225472", "--log-progress", "--max-pending", "16"]
+        return args, spec, None
+    args += ["-v", f"{cache}:/cache"]
     if profile != "old":
         model_dir = "/models/nemochonk-nano-95b-a7b-preview" if nano else "/models"
         args.extend(["-v", f"{root / group}:{model_dir}:ro"])
@@ -97,7 +111,14 @@ def main():
         sys.exit("Wrong image ID")
     if not (root / PROFILES[args.profile]).is_dir():
         sys.exit("Missing model directory")
-    cache.mkdir(parents=True, exist_ok=True)
+    if args.profile == "glimmer":
+        if not (root / "glimmer-build/build/gufo").is_file():
+            sys.exit("Build Glimmer first")
+        for folder in ("model", "assistant"):
+            if not (root / "glimmer" / folder / "model.safetensors.index.json").is_file():
+                sys.exit(f"Missing Glimmer {folder} index")
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
     if PROFILES[args.profile] != "nano":
         os.execvp(cmd[0], cmd)
     if not (root / build(args.profile) / "gufo-build/gufo").is_file():

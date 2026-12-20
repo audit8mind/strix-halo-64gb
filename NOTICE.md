@@ -10,6 +10,10 @@
 - [Swift](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF/tree/660ec6cb76afef682697c24d03c331ee2d9c0d05)
   and [Unsloth](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c)
   declare Apache-2.0 in their model metadata. Check the model terms before redistribution.
+- [muse_glimmer](https://github.com/franzmoca/muse-glimmer-gufo-extension/tree/d6bc049e7ff9d79e1bdecddce76cac5cfae0d214)
+  ships its own MIT licence and Inkling2 notice. Keep the licences and usage policies
+  with both Meta model directories. [Source revisions](engines/glimmer/README.md)
+  and [file hashes](profiles/glimmer.sha256).
 - [InferDeck](https://github.com/audit8mind/inferdeck) is a separate project and the target
   of the Pi benchmark. The benchmark checks out its pinned revision.
   The [terminal frame](assets/inferdeck-nano.svg) comes from a live InferDeck 0.8.0-dev
@@ -17,7 +21,7 @@
   generic host name and the PID row omitted. [InferDeck MIT notice](assets/LICENSE.inferdeck).
 
 No model weights, images or upstream source archives are bundled. [sources.json](sources.json)
-records the exact revisions, input hashes and local changes. The notices above cover their
+records the revisions, input hashes and local changes. The notices above cover their
 respective components.
 
 Audit8Mind's original contributions are licensed under the [MIT License](LICENSE).

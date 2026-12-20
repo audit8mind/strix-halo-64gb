@@ -4,20 +4,33 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import urllib.request
 
-LOCK = json.loads((Path(__file__).resolve().parents[1] / "sources.json").read_text())
-GROUPS = {"sources": (), "nano": ("nano",), "swift": ("swift", "q8", "vision", "drafter"),
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = json.loads((ROOT / "sources.json").read_text())
+ARCHIVES = {"sources": ("gufo_nano", "extension_nano"),
+            "glimmer-sources": ("gufo_glimmer", "extension_glimmer")}
+GROUPS = {"sources": (), "glimmer-sources": (), "glimmer": (),
+          "nano": ("nano",), "swift": ("swift", "q8", "vision", "drafter"),
           "replay": ("replay", "vision", "drafter"), "bf16": ("swift", "bf16", "vision", "drafter")}
 
 
 def files(group):
-    if group == "sources":
-        for key in ("gufo_nano", "extension_nano"):
-            d = LOCK[key]
-            yield d["url"], d["archive"], d["sha256"]
+    for key in ARCHIVES.get(group, ()):
+        d = LOCK[key]
+        yield d["url"], d["archive"], d["sha256"]
+    if group == "glimmer":
+        spec = LOCK["glimmer"]
+        for line in (ROOT / spec["manifest"]).read_text().splitlines():
+            digest, name = line.split()
+            if not re.fullmatch(r"(model|assistant)/[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+                raise ValueError(f"Invalid Glimmer path: {name}")
+            folder, filename = name.split("/")
+            d = spec[folder]
+            yield f"https://huggingface.co/{d['repo']}/resolve/{d['revision']}/{filename}", name, digest
     for key in GROUPS[group]:
         d = LOCK["models"][key]
         for item in d["files"]:

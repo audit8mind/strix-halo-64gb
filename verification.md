@@ -1,4 +1,28 @@
-# Verification, 19 December 2026
+# Verification
+
+## Glimmer, 20 December 2026
+
+Checked the pinned archive digests, SDK environment, runtime image ID and 23 model
+file hashes against the recorded manifests. Compared the launcher with the original
+server arguments and checked the four reported slot lengths. Recomputed the
+memory changes from the samples before and after three images. Matched the
+[agent counters](benchmarks/glimmer.json) to 171 successful calls across two runs.
+The paired run contributed 91. The single agent completed 24 before a failed
+stream and 56 after manual continuation. Checked the RAM restore and matched
+the final decode progress count on all 81 attempts. The original trial used a separate
+memory guard. The launcher uses a different loopback port and omits that guard.
+
+The offline checks ran from a clean export. Small fixtures and a Podman stub
+exercised file verification, archive extraction and command generation. The nine
+existing Nano and Qwen commands and their asset lists matched the initial release.
+
+Open checks include fresh downloads, a clean HIP build, an end-to-end run
+with the example Pi configuration, a visible vision answer and sustained use near
+the configured context limits. The RAM restore used the same server process.
+Recovery after a process restart was outside the trial. The original tasks and
+model weights stay external.
+
+## Nano and Qwen, 19 December 2026
 
 The measurements predate this reconstruction. The checks below used the original 64 GB
 machine and local artefacts. The active server stayed running. No new inference requests
