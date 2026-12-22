@@ -1,5 +1,9 @@
 # Swift Qwen4-35B-A3B
 
+The [operating reference on 21–22 December](../benchmarks/swift-solo.md)
+used Gufo 0.44.0 with three sessions sharing 524,288 positions.
+The commands below reproduce the earlier four- and two-slot configurations.
+
 [Set up the host](../system.md). Use the stock Gufo 0.42.0 image at `4c07096`.
 The original service name included `q4km` for client compatibility. The actual first shard is Q4_K_XL.
 

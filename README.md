@@ -1,12 +1,63 @@
 # Strix Halo 64 GB
 
-Three Gufo profiles for a Ryzen AI Max+ 395 with a Radeon 8060S and 64 GB of shared memory.
+How far can you push local LLM inference on 64 GB of unified memory?
 
-- [Mistral 5 Nano](profiles/nano.md) fits one 192K session with two MTP drafts or 256K with drafting off.
-- [Swift Qwen4-35B-A3B](profiles/qwen4.md) serves four 256K slots or two 384K slots. The four slots share enough state for three full contexts.
-- [Muse Glimmer 1.5 30B](profiles/glimmer.md) runs native INT4 with vision, adaptive DFlash-2 and four 512K slots. Four full contexts remain untested.
+Three Gufo profiles tested on one Ryzen AI Max+ 395 with a Radeon 8060S.
 
-[Set up the host](system.md) and start one profile at a time. All three listen on loopback.
+## Models under investigation
+
+- [Mistral 5 Nano 95B-A7B](profiles/nano.md) · Original safetensors, EXL3 and GGUF compatibility
+- [Muse Glimmer 1.5 30B](profiles/glimmer.md) · Native INT4, adaptive DFlash-2 and vision
+- [Swift Qwen4-35B-A3B](profiles/qwen4.md) · Long context and parallel sessions
+
+## Latest findings · 22 December 2026
+
+- [Nano EXL3 3.16 bpw](profiles/nano-exl3.md) reached a median decode rate of **50.1 tok/s**
+  across seven short functional checks with MTP enabled, including vision and tool calls.
+- [Nano with MTP-2](benchmarks/nano-256k.md) reached **261,020 tokens** including output in a 256K slot after a W2 padding change.
+- [Glimmer 0.1.1](benchmarks/glimmer-versions.md) used **18.1 GiB less GTT** than 0.1.0 at readiness with four 512K slots.
+- [Swift](benchmarks/swift-solo.md) ran three short requests concurrently in **one shared 512K pool**.
+
+## Configured and observed context
+
+[Release v0.2.0](https://github.com/audit8mind/strix-halo-64gb/releases/tag/v0.2.0) ships Nano
+safetensors, Glimmer 0.1.0 and Swift on Gufo 0.42.0. The [four findings above](verification.md)
+come from separate experiments. Observed input counts prompt tokens before generation.
+
+| Profile and version | Configured | Observed input | Vision, tools and limits |
+| --- | --- | ---: | --- |
+| [Nano safetensors](profiles/nano.md) · Gufo `4b866ba` | 192K MTP-2 / 256K off | 189,165 / 239,185 | Text and tools. One slot. |
+| [Nano W2 trial](benchmarks/nano-256k.md) · extra patches | 256K MTP-2 | 260,953 | Text replay. SSD restart needs a second change. |
+| [Nano EXL3 3.16 bpw](profiles/nano-exl3.md) · Gufo 0.44.0, extension 0.1.2 | 32K MTP | 12,162 | Vision and tools passed short checks. Blind review missed the defect. |
+| [Glimmer INT4](profiles/glimmer.md) · extension 0.1.0 | 4 × 512K DFlash-2 | 153,383 | Pi tools. Image replies hit the output cap. |
+| [Glimmer INT4](benchmarks/glimmer-versions.md) · extension 0.1.1 | 4 × 512K DFlash-2 | 3,424 | Vision and tools checked. Four full contexts untested. |
+| [Glimmer with Swift](benchmarks/glimmer-versions.md#two-resident-models) · extension 0.2.0 | 1 × 128K DFlash-2 | 12,074 | Glimmer used text and tools. Swift handled vision. |
+| [Swift operating reference](benchmarks/swift-solo.md) · Gufo 0.44.0 | 3 slots sharing 512K | 13,190 | Vision and tools. Three busy slots on short inputs only. |
+
+[Native Nano GGUF](profiles/nano.md#native-gguf) has a pinned file selection only.
+
+**[Unbound IQ2_M](profiles/unbound.md)** · Separate variant. Its GGUF tensor types
+conflict with Gufo 0.44.0's native Nano loader. Header check only.
+
+[Set up the host](system.md) and start one published profile at a time.
+[Swift on Gufo 0.42.0](profiles/qwen4.md) offers four 256K slots sharing capacity for
+three full contexts, or two 384K slots. All three profiles listen on loopback.
+
+## Matched requests
+
+| Pair, one request per row | Fresh input | Output | Prefill tok/s | First token | Decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Nano EXL3 · blind review](profiles/nano-exl3.md#blind-review-and-answer-budget) | 12,162 | 16,384 | 1,143.1 | 10.71 s | 41.5 |
+| Nano EXL3 · 12,288 reasoning cap | 12,162 | 13,664 | 1,149.0 | 10.71 s | 42.0 |
+| [Glimmer 0.1.0 · image](benchmarks/glimmer-versions.md#same-image-one-request-per-version) | 3,424 | 512 | 204.9 | 16.84 s | 63.1 |
+| Glimmer 0.1.1 · same image | 3,424 | 512 | 212.1 | 16.26 s | 56.8 |
+
+Compare within each pair. Client time to first token includes reasoning.
+Only the capped Nano review produced visible text, after 305.69 s.
+Both image runs exhausted the output cap.
+
+<details>
+<summary>Earlier measurements · repository v0.2.0</summary>
 
 ## Measured on one machine
 
@@ -31,12 +82,15 @@ Prefill counts fresh tokens. Decode and time to first token include reasoning. R
 served from cache. Pi rows show time-weighted rates and median first-token latency.
 [Nano and Qwen measurements](benchmarks/observations.json) · [Glimmer counters](benchmarks/glimmer.json)
 
+</details>
+
 ## Inside a running server
 
-![InferDeck showing Nano decoding at 119,826 of 131,072 tokens with 3.7 GiB of RAM available](assets/inferdeck-nano.svg)
+https://github.com/user-attachments/assets/98f872ae-4f77-4429-a554-3926b348eefc
 
-*[InferDeck](https://github.com/audit8mind/inferdeck) during a separate 128K Nano run without MTP.
-Gufo reused 28,672 tokens and processed 91,154 fresh tokens.*
+[InferDeck](https://github.com/audit8mind/inferdeck) shows Swift serving two sessions
+in real time (3:00). At 1:31 both slots are decoding.
+Each [Swift slot](profiles/qwen4.md#capacity) allows 384K tokens. The requests shown are much shorter.
 
 ## What made it fit
 
@@ -45,8 +99,20 @@ Gufo reused 28,672 tokens and processed 91,154 fresh tokens.*
 - **Swift.** The second shard matters under load. With the 38.1 GiB BF16 table, reads queued behind
   checkpoint writes on the same NVMe. Gufo spent 17.7% of a two-minute window stalled on I/O.
   [Storage measurements and the switch to Q8_0](benchmarks/qwen.md#disk-contention-14-december-2026)
-- **Glimmer.** With a 3 GiB RAM checkpoint budget, GTT use rose from 43.82 to 48.11 GiB during the first image request.
+- **Glimmer 0.1.0.** With a 3 GiB RAM checkpoint budget, GTT use rose from 43.82 to 48.11 GiB during the first image request.
   [Memory before and after vision](profiles/glimmer.md#memory-and-vision) · [Decode by workload](benchmarks/glimmer.md#what-changed-decode-speed)
+
+## Ongoing investigations
+
+Where possible, we reproduce upstream benchmarks using the original tools and settings
+before extending them with additional workloads and sustained memory pressure.
+[Benchmark method and five-fill test](benchmarks/methodology.md)
+
+- Can we reproduce the upstream EXL3 benchmarks on 64 GB?
+- Does the fifth near-full context perform like the first without a server restart?
+- When do concurrent requests trigger swapping or checkpoint eviction?
+- How do quantization and speculative decoding affect throughput on the same prompts?
+- How much reasoning fits alongside a complete answer in an agent's output budget?
 
 ## Reproduce the tests
 

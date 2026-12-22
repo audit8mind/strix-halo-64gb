@@ -16,6 +16,9 @@
   and [file hashes](profiles/glimmer.sha256).
 - [InferDeck](https://github.com/audit8mind/inferdeck) is a separate project and the target
   of the Pi benchmark. The benchmark checks out its pinned revision.
+  The [Swift video](https://github.com/user-attachments/assets/98f872ae-4f77-4429-a554-3926b348eefc) is a three-minute excerpt from
+  a live InferDeck 0.8.0-dev recording on 17 December 2026. It keeps the original
+  timing, crops the display to server metrics and adds a title above them.
   The [terminal frame](assets/inferdeck-nano.svg) comes from a live InferDeck 0.8.0-dev
   recording on 18 December 2026 at 20:15:04 CET. It shows only the server, with a
   generic host name and the PID row omitted. [InferDeck MIT notice](assets/LICENSE.inferdeck).

@@ -3,6 +3,9 @@
 Complete the [Gufo build with muse_glimmer v0.1.0](../engines/glimmer/README.md) first.
 The same model handles text, images and tools.
 
+All figures here use v0.1.0. See [later extension measurements](../benchmarks/glimmer-versions.md)
+for v0.1.1 at the same capacity and v0.2.0 with two resident models.
+
 ```sh
 python3 scripts/assets.py fetch glimmer "$LAB"
 python3 scripts/serve.py glimmer "$LAB" --run
@@ -70,7 +73,8 @@ After three images, GTT was **4,297 MiB higher** and available RAM **4,405 MiB l
 than before the first image. These deltas include other host activity.
 The three requests used 3,424, 1,378 and 1,421 fresh tokens. Each hit its
 512-token output cap with 509 reasoning tokens and no visible answer.
-Image processing was observed. Visual accuracy remains unverified.
+This run verified image processing only. A [v0.1.1 retry](../benchmarks/glimmer-versions.md#same-image-one-request-per-version)
+produced a correct visible answer with a larger output cap.
 
 The host swapped out one 4 KiB page during this trial and recorded no OOM kill.
 The later [agent run](../benchmarks/glimmer.md) had a separate sampling window.

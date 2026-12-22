@@ -3,6 +3,10 @@
 [Original safetensors](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/734979ee6f2e51b194a223139ce58b00f7a6dde2)
 at `734979e`. Text only. Complete [the Nano build](../engines/nano/README.md) first.
 
+The commands here use Gufo `4b866ba` and the patched Nano extension based on
+`5d2322a`. The [256K MTP-2 experiment](../benchmarks/nano-256k.md) needs
+additional changes. [EXL3 3.16 bpw](nano-exl3.md) uses a separate loader and weights.
+
 ```sh
 python3 scripts/assets.py fetch nano "$LAB"
 python3 scripts/serve.py nano192 "$LAB" --run
@@ -80,6 +84,10 @@ The first 189,165-token checkpoint requested 2,002,943,956 bytes against a
 had 239,150 tokens. The follow-up processed 239,185 fresh tokens and took 226.19 s
 to the first token. A 269,472-token request returned HTTP 400.
 
+On 19 December a different build reached 260,953 input tokens with two drafts.
+[Live reuse and restart](../benchmarks/nano-256k.md) required separate checks.
+The launcher above retains the original padding and checkpoint writer.
+
 ## Pi review
 
 A separate 192K Pi review used five requests and 15 tool calls in 154.2 s.
@@ -88,3 +96,11 @@ Input grew from 3,427 to 53,219 tokens. Across the run, 52,009 were fresh and
 Each rate divides total tokens by the sum of per-request phase times.
 Minimum available RAM was 1,193 MiB. Live reuse worked even though a 55,750-token
 checkpoint exceeded the RAM budget. The review did not test restart recovery.
+
+## Native GGUF
+
+22 December 2026 · Source selection only. The [Gufo 0.44.0](https://github.com/gufo-org/gufo/tree/6162ae2b8e6a1368fa421eddf60ecca300c2869d)
+model lock selects [two UD-Q4_K_XL shards](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/25d0e9572ce7fec24a70273d1b1e745f5f052290),
+a Q8_0 MTP sidecar and a BF16 projector. No verified load or inference result
+is available for this selection. [Unbound IQ2_M](unbound.md) has its own
+tensor types and compatibility check.

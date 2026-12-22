@@ -1,5 +1,18 @@
 # Verification
 
+## Records checked on 22 December 2026
+
+The launchers and source pins remain at repository release v0.2.0.
+The following additions use existing records only.
+
+| Record | Scope |
+| --- | --- |
+| [Nano 256K](benchmarks/nano-256k.md) | Compared the W2 diff, HTTP turns, cache events and host counters. The two experimental changes are outside the patch set. |
+| [Nano EXL3](profiles/nano-exl3.md) | Checked build and weight records, seven short requests and two separate blind reviews. The original review material stays private. |
+| [Native GGUF](profiles/nano.md#native-gguf) and [Unbound](profiles/unbound.md) | Checked upstream file selection for the former and tensor types against loader bindings for the latter. Neither supplies throughput data. |
+| [Glimmer](benchmarks/glimmer-versions.md) | Compared readiness counters, matched image requests and allocation code. Checked the later two-model run and two sequential reviews separately. |
+| [Swift](benchmarks/swift-solo.md) | Checked the shared allocation, simultaneous activity and per-request counters. |
+
 ## Glimmer, 20 December 2026
 
 Checked the pinned archive digests, SDK environment, runtime image ID and 23 model
@@ -54,5 +67,6 @@ This checks paths and option names. The 192K lookup prompt SHA-256 is
 - Four simultaneous real sessions with Q8_0 and the same cache pressure as BF16.
   The four-client Q8_0 trials used synthetic loads. The BF16 screenshot has no matched
   counter interval. No second-drive comparison was made.
-- The 256K Nano trial used MTP off. No 256K MTP result is claimed.
+- The published `nano256` command uses MTP off. The [MTP-2 trial](benchmarks/nano-256k.md)
+  still needs a reproducible build from the public sources.
   The 192K tests do not establish an optimal chunk size or a maximum context.
