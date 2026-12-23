@@ -21,3 +21,6 @@ __pycache__/
 *.tar.gz
 *.bf16
 *.csv
+# Reviewed benchmark counters
+!/benchmarks/gecko/gecko.csv
+!/benchmarks/gecko/llama.csv

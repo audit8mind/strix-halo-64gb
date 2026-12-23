@@ -1,0 +1,6 @@
+case,build,flags,input_tokens,fresh_tokens,output_tokens,prefill_ms,decode_ms,prefill_tps,decode_tps,repeat_cached,repeat_fresh,gpu_samples,sample_span_s,gpu_peak_pct
+CE-A,b13570,-ngl 0,497,497,64,223.363,4538.795,2225.08,13.88,496,1,59,9.361,10
+CE-B,b13570,-ngl 0 --device none,497,497,64,26666.761,4592.426,18.64,13.72,496,1,80,12.739,0
+CE-B2,b13570,-ngl 0 --device none,497,497,64,26732.163,4613.729,18.59,13.65,496,1,80,12.769,0
+CE-C,b12977,-ngl 0 --device none,497,497,64,704.089,1178.723,705.88,53.45,496,1,20,3.069,0
+CE-D,b13570,-ngl 0 --no-op-offload,497,497,64,26508.684,4561.539,18.75,13.81,496,1,80,12.768,0

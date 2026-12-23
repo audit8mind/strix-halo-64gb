@@ -2,15 +2,34 @@
 
 How far can you push local LLM inference on 64 GB of unified memory?
 
-Three Gufo profiles tested on one Ryzen AI Max+ 395 with a Radeon 8060S.
+Independent experiments on a Ryzen AI Max+ 395 with a Radeon 8060S.
+We measure how inference engines handle long contexts, memory pressure,
+speculative decoding and real-world coding agent workloads.
 
-## Models under investigation
+## Independent engine investigations
+
+### gecko.cpp · CPU inference, prefix reuse and HTTP sessions
+
+23 December 2026 · Qwen2.5-Coder-1.5B-Instruct Q4_K_M on 4, 8 and 16 CPU threads.
+
+At eight threads, replaying the same prompt in one native session reused
+**496 of 497 tokens**. Time to first token fell from **11.95 s to 42.9 ms**.
+In Gecko `31036da`, the HTTP server created a new session per request.
+Both requests processed all 497 tokens.
+
+The investigation traces the session lifecycle in the source and suggests
+checks for KV memory use, client isolation and future HIP support.
+
+[Investigation](benchmarks/gecko/README.md) · [C++ regression test](benchmarks/gecko/replay.cpp) ·
+[Measurements](benchmarks/gecko/gecko.csv) · [llama.cpp controls](benchmarks/gecko/llama.md)
+
+## Gufo model profiles
 
 - [Mistral 5 Nano 95B-A7B](profiles/nano.md) · Original safetensors, EXL3 and GGUF compatibility
 - [Muse Glimmer 1.5 30B](profiles/glimmer.md) · Native INT4, adaptive DFlash-2 and vision
 - [Swift Qwen4-35B-A3B](profiles/qwen4.md) · Long context and parallel sessions
 
-## Latest findings · 22 December 2026
+### Gufo findings · 22 December 2026
 
 - [Nano EXL3 3.16 bpw](profiles/nano-exl3.md) reached a median decode rate of **50.1 tok/s**
   across seven short functional checks with MTP enabled, including vision and tool calls.
@@ -21,7 +40,7 @@ Three Gufo profiles tested on one Ryzen AI Max+ 395 with a Radeon 8060S.
 ## Configured and observed context
 
 [Release v0.2.0](https://github.com/audit8mind/strix-halo-64gb/releases/tag/v0.2.0) ships Nano
-safetensors, Glimmer 0.1.0 and Swift on Gufo 0.42.0. The [four findings above](verification.md)
+safetensors, Glimmer 0.1.0 and Swift on Gufo 0.42.0. The [Gufo findings above](verification.md)
 come from separate experiments. Observed input counts prompt tokens before generation.
 
 | Profile and version | Configured | Observed input | Vision, tools and limits |
