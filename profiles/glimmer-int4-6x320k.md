@@ -69,6 +69,26 @@ time was 9.96 s. No first-token time was measured for this request.
 The six simultaneous repeats were short synthetic sequence prompts. They
 check concurrency and exact output, not context capacity.
 
+## Productive prefill observations, 24 December 2026
+
+Separate from the acceptance fixtures above, productive requests on the
+same service reached much larger prompts. The figures below are the
+server's own completed-request log lines for `muse-int4.service`,
+matched by request ID. Prefill counts fresh tokens only; the rest of the
+prompt was served from cache.
+
+| Request | Prompt tokens | Fresh (prefill) | Cached | Prefill tok/s | Generated | Decode tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `r66139` | 10,717 | 2,430 | 8,287 | 691.5 | 307 | 41.4 |
+| `r66065` | 7,973 | 7,779 | 194 | 717.9 | 314 | 48.4 |
+| `r66239` | 27,692 | 13,061 | 14,631 | 641.0 | 431 | 35.6 |
+| `r49258` | 136,725 | 131,340 | 5,385 | 511.6 | 444 | 34.4 |
+
+The largest productive request used 136,725 prompt tokens, 131,340 of
+them fresh. That is well below the configured 327,680-token context.
+First-token times for these requests include reasoning and cache
+restores, so they are not reported here as a speed measure.
+
 ## Vision: Q4 versus INT4
 
 The native INT4 encoder passed the colour and chart fixtures above.
@@ -79,17 +99,21 @@ described as diagonal stripes, and the chart fixture returned
 production `vision_ok` gate only required non-empty content, so those
 failures scored as passes.
 
-This isolates the defect to the Q4 image-preprocessing path
-(Gufo / `muse_glimmer` 0.6.0 with `--mmproj /eval/vision.gguf`), not to
-the Pi client, `models.json` or image transport. Swift vision on the
+The failure reproduces on the Q4 GGUF/mmproj path (Gufo /
+`muse_glimmer` 0.6.0 with `--mmproj /eval/vision.gguf`) and not on the
+native-INT4 path. The exact stage inside the Q4 image preprocessing was
+not isolated; the evidence does not distinguish, for example, tile
+handling from encoder input preparation. It does not point to the Pi
+client, `models.json` or image transport. Swift vision on the
 separate profile was not retested while the Q4 window occupied the
 machine. Do not infer Swift vision correctness from historical
 content-only checks.
 
 ## Limits
 
-- **No full-context fill.** The largest observed input was 1,441 tokens.
-  Six sessions at 327,680 tokens were configured, not filled.
+- **No full-context fill.** The largest observed prompt was 136,725
+  tokens (131,340 fresh) in the productive observations above. Six
+  sessions at 327,680 tokens were configured, not filled.
 - **Reboot untested.** The service is enabled, but a host reboot was not
   performed for this takeover.
 - **Vision is n=1 per fixture.** One colour and one chart request.

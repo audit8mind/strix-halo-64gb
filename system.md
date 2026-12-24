@@ -41,7 +41,7 @@ ulimit -Hl
 python3 scripts/sample.py --seconds 0
 ```
 
-Expect `gtt_total_bytes=62278932992` and `vram_total_bytes=536870912` in the CSV columns.
+Expect `gtt_total_bytes=62277025792` and `vram_total_bytes=536870912` in the CSV columns.
 The sampler expects one AMD GPU. The user needs read/write access to the devices
 (group `render` here) and a hard memlock limit allowing `--ulimit memlock=-1`.
 The original Qwen command also passes the NPU device. Nano and Glimmer use only KFD and DRI.

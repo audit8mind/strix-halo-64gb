@@ -8,10 +8,12 @@ of 327,680 tokens with speculation, load time 9.416 s, the colour fixture
 MiB, prefill 494.9 tok/s, decode 93.5 tok/s). Matched the six simultaneous
 synthetic repeats (6 of 6 exact, peak 6 busy slots) and the service flags
 (`--sessions 6`, `--context 327680`, `--cache-ram-bytes 3221225472`).
-Checked the Q4 vision defect against the pixel-verified control and the
-pinned chart fixture; the INT4 native-encoder checks passed the same
-fixtures. No full-context fill, no host reboot and no Swift vision
-retest was performed.
+Checked the Q4 vision failure against the pixel-verified control and
+the pinned chart fixture; the INT4 native-encoder checks passed the
+same fixtures. The exact stage inside Q4 preprocessing was not
+isolated. Recomputed the four productive prefill observations from the
+`muse-int4.service` journal by request ID. No full-context fill, no
+host reboot and no Swift vision retest was performed.
 
 ## Records checked on 22 December 2026
 
