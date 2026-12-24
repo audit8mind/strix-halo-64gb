@@ -1,5 +1,18 @@
 # Verification
 
+## Glimmer INT4, six sessions, 24 December 2026
+
+Checked the takeover record against the live acceptance files: six slots
+of 327,680 tokens with speculation, load time 9.416 s, the colour fixture
+(4 of 4 correct) and the chart fixture (exact `4783 / 4286 / 3223 / 2048`
+MiB, prefill 494.9 tok/s, decode 93.5 tok/s). Matched the six simultaneous
+synthetic repeats (6 of 6 exact, peak 6 busy slots) and the service flags
+(`--sessions 6`, `--context 327680`, `--cache-ram-bytes 3221225472`).
+Checked the Q4 vision defect against the pixel-verified control and the
+pinned chart fixture; the INT4 native-encoder checks passed the same
+fixtures. No full-context fill, no host reboot and no Swift vision
+retest was performed.
+
 ## Records checked on 22 December 2026
 
 The launchers and source pins remain at repository release v0.2.0.

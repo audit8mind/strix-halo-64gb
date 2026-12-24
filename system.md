@@ -7,17 +7,25 @@ The pinned images supply GPU userspace. Nano and Glimmer share the same build im
 
 ## Memory
 
-The BIOS reserves 2 GiB for graphics. The kernel was booted with
-`ttm.pages_limit=14680064`. At 4,096 bytes per page that is 56 GiB.
-Linux reported 62,086,760 KiB of RAM and an 8 GiB swap file.
-GTT and the CPU use the same physical memory. Do not add GTT to host RAM.
+The current setup (23 December 2026) reserves 512 MiB for graphics and
+boots with `ttm.pages_limit=15204352`. At 4,096 bytes per page that is
+58 GiB of GTT. Linux reported 64,945,784 KiB of RAM and an 8 GiB swap
+file. The unused `crashkernel` argument was removed (`USE_KDUMP=0`).
+Nominal margin at full GTT use is 4,031 MiB, 65 MiB below the 4,096 MiB
+planning target. The Swift memory guard was unchanged at 55,300 MiB.
+No full-capacity or generation test was run under this configuration
+alone. GTT and the CPU use the same physical memory. Do not add GTT
+to host RAM.
 
-On this box a 32 GiB BIOS reservation left too little usable host memory. Set UMA first.
-Check the effective values after reboot. On Ubuntu with GRUB the reference drop-in under
-`/etc/default/grub.d/` contains this line, followed by `sudo update-grub` and a reboot.
+The earlier setup used `ttm.pages_limit=14680064` (56 GiB) with a
+2 GiB graphics reservation and 62,086,760 KiB of reported RAM. On this
+box a 32 GiB BIOS reservation left too little usable host memory. Set
+UMA first. Check the effective values after reboot. On Ubuntu with
+GRUB the reference drop-in under `/etc/default/grub.d/` contains this
+line, followed by `sudo update-grub` and a reboot.
 
 ```sh
-GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ttm.pages_limit=14680064"
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT ttm.pages_limit=15204352"
 ```
 
 Check existing boot options for conflicts first. To undo, remove that line, regenerate GRUB
@@ -33,7 +41,7 @@ ulimit -Hl
 python3 scripts/sample.py --seconds 0
 ```
 
-Expect `gtt_total_bytes=60129542144` and `vram_total_bytes=2147483648` in the CSV columns.
+Expect `gtt_total_bytes=62278932992` and `vram_total_bytes=536870912` in the CSV columns.
 The sampler expects one AMD GPU. The user needs read/write access to the devices
 (group `render` here) and a hard memlock limit allowing `--ulimit memlock=-1`.
 The original Qwen command also passes the NPU device. Nano and Glimmer use only KFD and DRI.

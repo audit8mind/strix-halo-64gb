@@ -27,7 +27,23 @@ checks for KV memory use, client isolation and future HIP support.
 
 - [Mistral 5 Nano 95B-A7B](profiles/nano.md) · Original safetensors, EXL3 and GGUF compatibility
 - [Muse Glimmer 1.5 30B](profiles/glimmer.md) · Native INT4, adaptive DFlash-2 and vision
+- [Muse Glimmer 1.5 · six sessions](profiles/glimmer-int4-6x320k.md) · Native INT4, 6 × 327,680, native vision (24 December 2026)
 - [Swift Qwen4-35B-A3B](profiles/qwen4.md) · Long context and parallel sessions
+
+### Gufo findings · 24 December 2026
+
+- [Glimmer INT4, six sessions](profiles/glimmer-int4-6x320k.md) served six
+  simultaneous requests, all exact, in 6 × 327,680-token slots. The native
+  encoder returned all four colours and the exact chart values. No full-context
+  fill was tested.
+- The Q4 GGUF vision path failed the same fixtures. Its earlier `vision_ok`
+  check required only non-empty content. The defect is in the Q4 image
+  preprocessing, not in the client. See the [vision comparison](profiles/glimmer-int4-6x320k.md#vision-q4-versus-int4).
+- The host [GTT rose from 56 to 58 GiB](system.md#memory) with a 512 MiB
+  graphics reservation. Swift's memory guard was unchanged.
+- [Swift · KDR blind review](benchmarks/swift-kdr-blind-review.md) ran 44 agent
+  requests (87,015 output tokens in 930.27 s): fresh prefill 2,290 tok/s,
+  decode 98.1 tok/s. This is a Swift workload, not a Glimmer measurement.
 
 ### Gufo findings · 22 December 2026
 
@@ -49,6 +65,7 @@ come from separate experiments. Observed input counts prompt tokens before gener
 | [Nano W2 trial](benchmarks/nano-256k.md) · extra patches | 256K MTP-2 | 260,953 | Text replay. SSD restart needs a second change. |
 | [Nano EXL3 3.16 bpw](profiles/nano-exl3.md) · Gufo 0.44.0, extension 0.1.2 | 32K MTP | 12,162 | Vision and tools passed short checks. Blind review missed the defect. |
 | [Glimmer INT4](profiles/glimmer.md) · extension 0.1.0 | 4 × 512K DFlash-2 | 153,383 | Pi tools. Image replies hit the output cap. |
+| [Glimmer INT4 · six sessions](profiles/glimmer-int4-6x320k.md) · Gufo 0.44.0, `muse_glimmer` 0.6.0 | 6 × 327,680 DFlash-2 | 1,441 | Native vision verified on two fixtures. Six simultaneous short requests exact. Full contexts untested. |
 | [Glimmer INT4](benchmarks/glimmer-versions.md) · extension 0.1.1 | 4 × 512K DFlash-2 | 3,424 | Vision and tools checked. Four full contexts untested. |
 | [Glimmer with Swift](benchmarks/glimmer-versions.md#two-resident-models) · extension 0.2.0 | 1 × 128K DFlash-2 | 12,074 | Glimmer used text and tools. Swift handled vision. |
 | [Swift operating reference](benchmarks/swift-solo.md) · Gufo 0.44.0 | 3 slots sharing 512K | 13,190 | Vision and tools. Three busy slots on short inputs only. |

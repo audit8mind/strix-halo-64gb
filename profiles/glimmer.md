@@ -1,5 +1,9 @@
 # Muse Glimmer 1.5 30B
 
+For the current six-session production configuration (24 December 2026),
+see [glimmer-int4-6x320k.md](glimmer-int4-6x320k.md). This page documents
+the earlier four 512K sessions.
+
 Complete the [Gufo build with muse_glimmer v0.1.0](../engines/glimmer/README.md) first.
 The same model handles text, images and tools.
 

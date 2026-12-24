@@ -74,6 +74,19 @@ class Profiles(unittest.TestCase):
                            "--max-pending": "16", "--reasoning-effort": "high"}.items():
             self.assertEqual(cmd[cmd.index(key) + 1], value)
 
+    def test_glimmer_int4_six_sessions(self):
+        profile = (ROOT / "profiles/glimmer-int4-6x320k.md").read_text(encoding="utf-8")
+        for needle in ("6 × 327,680", "494.9 tok/s", "4783 / 4286 / 3223 / 2048",
+                       "6/6 exact", "9.416 s", "No full-context fill", "Reboot untested",
+                       "Gufo 0.44.0", "muse_glimmer` 0.6.0"):
+            self.assertIn(needle, profile)
+        kdr = (ROOT / "benchmarks/swift-kdr-blind-review.md").read_text(encoding="utf-8")
+        for needle in ("87,015", "930.27 s", "2,290 tok/s", "98.1 tok/s"):
+            self.assertIn(needle, kdr)
+        system = (ROOT / "system.md").read_text(encoding="utf-8")
+        self.assertIn("ttm.pages_limit=15204352", system)
+        self.assertIn("62278932992", system)
+
     def test_assets(self):
         for group in assets.GROUPS:
             seen = set()
