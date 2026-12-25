@@ -8,6 +8,16 @@ speculative decoding and real-world coding agent workloads.
 
 ## Independent engine investigations
 
+### Crucible 0.56.0 · Mistral 5 Nano on 64 GB
+
+25 December 2026 · 1,001 completed turns across 128K, 256K and 384K configurations.
+
+The largest prompt reached **376,396 tokens**. Four 384K streams shared a KV
+pool with an initial growth limit of **655,360 unique token positions**.
+The 165 requests with no cached tokens accounted for **74.47% of prefill time**.
+
+[Field report](benchmarks/crucible-nano.md) · [TTFT distribution](benchmarks/crucible-nano.md#time-to-first-token) · [Startup limits](benchmarks/crucible-nano.md#where-startup-failed)
+
 ### gecko.cpp · CPU inference, prefix reuse and HTTP sessions
 
 23 December 2026 · Qwen2.5-Coder-1.5B-Instruct Q4_K_M on 4, 8 and 16 CPU threads.
