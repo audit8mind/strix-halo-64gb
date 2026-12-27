@@ -16,21 +16,18 @@ unchanged.
 | Drafting | Adaptive DFlash-2, original assistant |
 | Vision | Native image encoder. No external `mmproj` |
 | Sessions | 6 × 327,680 tokens |
-| Port | 127.0.0.1:18226 |
+| Network | Loopback only |
 | Checkpoints | 3 GiB RAM, disk off |
 | Reasoning | High, server budget 12,288 thinking tokens |
 | Pending | Up to 4 pending requests |
 
-The service runs as the user unit `muse-int4.service`, one foreground
-Podman container started from `/srv/inference/profiles/muse-int4/`. It
-restarts only its own process on failure. No automatic model substitution.
-The previous Swift boot selector and the Q4 window service were disabled.
-A host reboot was not tested.
+One systemd user service ran a foreground Podman container with restart
+on failure. No automatic model substitution. A host reboot was not tested.
 
-The launcher flags used for the checks:
+The launcher flags below use 8080 as an example loopback port.
 
 ```sh
-/eval/gufo serve llm --host 127.0.0.1 --port 18226 \
+/eval/gufo serve llm --host 127.0.0.1 --port 8080 \
   --served-model-name glimmer-15 --model /eval/model \
   --sessions 6 --context 327680 --speculative dflash2 \
   --dflash-model /eval/assistant --reasoning-effort high \
@@ -41,7 +38,7 @@ The launcher flags used for the checks:
 Check the slots after loading:
 
 ```sh
-curl -fsS http://127.0.0.1:18226/slots | python3 -c '
+curl -fsS http://127.0.0.1:8080/slots | python3 -c '
 import json, sys
 slots = json.load(sys.stdin)
 if len(slots) != 6 or not all(s["n_ctx"] == 327680 and s["speculative"] for s in slots):
@@ -51,9 +48,9 @@ print("6 x 327680, speculation enabled")'
 
 ## Functional checks, 24 December 2026
 
-Server load completed in **9.416 s**. The Pi client used provider
-`halo01-muse-int4`, High, 16,384 max output, text plus image, dynamic
-slots, over an SSH tunnel to the loopback port.
+Server load completed in **9.416 s**. The Pi client used High reasoning,
+16,384 max output, text plus image and dynamic slots over an SSH tunnel
+to the loopback port.
 
 | Check | Input | Result |
 | --- | ---: | --- |
@@ -73,7 +70,7 @@ check concurrency and exact output, not context capacity.
 
 Separate from the acceptance fixtures above, productive requests on the
 same service reached much larger prompts. The figures below are the
-server's own completed-request log lines for `muse-int4.service`,
+server's own completed-request log lines,
 matched by request ID. Prefill counts fresh tokens only; the rest of the
 prompt was served from cache.
 

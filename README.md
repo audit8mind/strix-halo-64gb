@@ -8,6 +8,12 @@ speculative decoding and real-world coding agent workloads.
 
 ## Independent engine investigations
 
+### Field notes · 26–27 December 2026
+
+- [Nano on Strata](benchmarks/nano-strata.md) · 132,096 fresh tokens tested with a 256K limit. Returning to a parked conversation restored 4,181 of 4,195 tokens.
+- [Muse Glimmer 1.5](benchmarks/muse-runtime.md) · Slot budgets, draft depth and a 6.7 s wait before the third request's first prefill block.
+- [Nano and Qwen](benchmarks/nano-qwen.md) · Nano requested two revisions without another user turn. In separate runs it answered three and four side questions while Qwen worked.
+
 ### Crucible 0.56.0 · Mistral 5 Nano on 64 GB
 
 25 December 2026 · 1,001 completed turns across 128K, 256K and 384K configurations.

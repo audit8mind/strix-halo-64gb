@@ -1,6 +1,6 @@
 # Swift · KDR blind review
 
-23 December 2026, 19:27–19:43 CET · HALO01 Swift Q4_K_XL, xHigh.
+23 December 2026 · Swift Q4_K_XL, xHigh.
 One isolated Pi session on a 40-file snapshot. No disclosed defect list,
 scoring hints or mid-run feedback. No changes were merged.
 

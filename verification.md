@@ -12,7 +12,7 @@ Checked the Q4 vision failure against the pixel-verified control and
 the pinned chart fixture; the INT4 native-encoder checks passed the
 same fixtures. The exact stage inside Q4 preprocessing was not
 isolated. Recomputed the four productive prefill observations from the
-`muse-int4.service` journal by request ID. No full-context fill, no
+Glimmer service journal by request ID. No full-context fill, no
 host reboot and no Swift vision retest was performed.
 
 ## Records checked on 22 December 2026
