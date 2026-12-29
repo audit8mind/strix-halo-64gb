@@ -1,5 +1,12 @@
 # Sources and notices
 
+- [Crucible 0.62.0](https://github.com/jaedync/crucible-strix-halo/tree/426f5d820ae3f7e1a8c32e200d4fd411088319a7)
+  and [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/52df7c2ec049388326a0c898f5505a6d41b52dd3)
+  are external dependencies. The new profiles link to
+  [Mistral's Nano Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/9cd610c3f4de49ebdaed5ca745acee74757713d6)
+  and [JackAgentLead's Diet GGUF, projector and test image](https://huggingface.co/JackAgentLead/NemoChonk-Diet-95B-A7B-K384-GGUF/tree/bf7de48fd81b675c9a27ad6face767cd93fc871f).
+  Check the respective terms before use or redistribution. None of those files are included.
+
 - [Gufo](https://github.com/gufo-org/gufo) · [MIT notice](engines/nano/LICENSE.gufo).
 - [NemoChonk extension](https://github.com/lucasmcoleman/nemochonk-gufo-extension) ·
   [MIT notice](engines/nano/LICENSE.extension). The tool syntax patch ships in that archive.

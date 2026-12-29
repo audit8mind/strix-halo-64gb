@@ -11,6 +11,10 @@ process reused 2,584,857 prompt tokens across 61 turns.
 A separate attempt to reserve 512 MiB for conversation history at 384K
 failed before the first request.
 
+**28 December update.** [Crucible 0.62.0](nano-crucible-replay.md)
+started with a 512 MiB cache, session replay and eight initial segments.
+The figures below describe the original 0.56.0 runs.
+
 ## What ran
 
 [Crucible 0.56.0](https://github.com/jaedync/crucible-strix-halo/releases/tag/v0.56.0)

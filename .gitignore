@@ -24,3 +24,6 @@ __pycache__/
 # Reviewed benchmark counters
 !/benchmarks/gecko/gecko.csv
 !/benchmarks/gecko/llama.csv
+!/benchmarks/nano-crucible-pool.csv
+!/benchmarks/nano-crucible-requests.csv
+!/benchmarks/nano-diet-vulkan.csv

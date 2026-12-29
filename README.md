@@ -6,7 +6,25 @@ Independent experiments on a Ryzen AI Max+ 395 with a Radeon 8060S.
 We measure how inference engines handle long contexts, memory pressure,
 speculative decoding and real-world coding agent workloads.
 
+## Getting started
+
+[Host setup](system.md) · [Crucible Nano](profiles/nano-crucible-062.md) · [Diet K384 on llama.cpp Vulkan](profiles/nano-diet-vulkan.md)
+
 ## Independent engine investigations
+
+### NemoChonk Nano on 64 GB · 28–29 December 2026
+
+With two alternating 217K conversations, adding a **512 MiB conversation
+cache** and enabling [session replay](benchmarks/nano-crucible-replay.md)
+cut wall time for the next pair of concurrent requests from 242.17 s
+with slot resume alone to 6.19 s — a **39× speedup** for that pair.
+
+| Profile | Configured | Observed |
+| --- | ---: | --- |
+| Crucible 0.62.0 · replay | 2 × 384K | 30 fresh tokens across both requests, down from 435,932 |
+| Crucible 0.62.0 · [shared KV pool](benchmarks/nano-crucible-concurrency.md) | 4 × 384K | 524,288 allocated positions across all four streams at each snapshot |
+| Diet Vulkan · [text](benchmarks/nano-diet-vulkan.md) | 4 × 512K | 63.2 tok/s across four short requests. Separate prefill of 65,596 tokens |
+| Diet Vulkan · [vision](benchmarks/nano-diet-vulkan.md#vision-smoke-test) | 4 × 512K | 18.4 GiB available after loading. One image request completed, accuracy unchecked |
 
 ### Field notes · 26–27 December 2026
 
@@ -87,7 +105,7 @@ come from separate experiments. Observed input counts prompt tokens before gener
 | [Glimmer with Swift](benchmarks/glimmer-versions.md#two-resident-models) · extension 0.2.0 | 1 × 128K DFlash-2 | 12,074 | Glimmer used text and tools. Swift handled vision. |
 | [Swift operating reference](benchmarks/swift-solo.md) · Gufo 0.44.0 | 3 slots sharing 512K | 13,190 | Vision and tools. Three busy slots on short inputs only. |
 
-[Native Nano GGUF](profiles/nano.md#native-gguf) has a pinned file selection only.
+[Native Nano GGUF on Gufo](profiles/nano.md#native-gguf) has a pinned file selection only.
 
 **[Unbound IQ2_M](profiles/unbound.md)** · Separate variant. Its GGUF tensor types
 conflict with Gufo 0.44.0's native Nano loader. Header check only.

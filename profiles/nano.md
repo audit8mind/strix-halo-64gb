@@ -1,5 +1,8 @@
 # Mistral 5 Nano
 
+29 December 2026 · This page covers Gufo. For other engines see
+[Crucible 0.62.0](nano-crucible-062.md) and [Diet K384 on Vulkan](nano-diet-vulkan.md).
+
 [Original safetensors](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/tree/734979ee6f2e51b194a223139ce58b00f7a6dde2)
 at `734979e`. Text only. Complete [the Nano build](../engines/nano/README.md) first.
 

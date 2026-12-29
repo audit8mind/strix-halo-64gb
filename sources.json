@@ -1,5 +1,36 @@
 {
   "scope": "Observed inputs. Tree hashes use scripts/tree_hash.py.",
+  "nano_20261228_29": {
+    "crucible": {
+      "repository": "https://github.com/jaedync/crucible-strix-halo",
+      "commit": "426f5d820ae3f7e1a8c32e200d4fd411088319a7",
+      "archive": "crucible-v0.62.0-linux-x86_64-gfx1151.tar.gz",
+      "sha256": "fefbb9e6c0295478d4b16df37fcf93ea94e19aab5636b7ebbeabb932cd8740d2",
+      "repo": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+      "revision": "9cd610c3f4de49ebdaed5ca745acee74757713d6",
+      "files_sha256": {
+        "consolidated-00001-of-00004.safetensors": "f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e",
+        "consolidated-00002-of-00004.safetensors": "6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e",
+        "consolidated-00003-of-00004.safetensors": "c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5",
+        "consolidated-00004-of-00004.safetensors": "259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54",
+        "consolidated.safetensors.index.json": "9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c",
+        "params.json": "71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297",
+        "tekken.json": "27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c"
+      }
+    },
+    "diet_vulkan": {
+      "repository": "https://github.com/ggml-org/llama.cpp",
+      "commit": "52df7c2ec049388326a0c898f5505a6d41b52dd3",
+      "vulkan_headers": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+      "repo": "JackAgentLead/NemoChonk-Diet-95B-A7B-K384-GGUF",
+      "revision": "bf7de48fd81b675c9a27ad6face767cd93fc871f",
+      "files_sha256": {
+        "NemoChonk-Diet-95B-A7B-K384.gguf": "c30232d18bf07e250c317068ba78d06c165a50046bd8910aa406f8aebb79c037",
+        "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf": "73afb1538d1e1d8a46d317aab9096f86b02ca5f00cb0146cf77f840000cd74cf",
+        "nemochonk_diet_mascot.jpg": "3116b2fcfb238fce0c5e8b206b3a2995352ae121de21eee3eb5ddfa1c873ffd8"
+      }
+    }
+  },
   "gufo_glimmer": {
     "repository": "https://github.com/gufo-org/gufo",
     "commit": "107c2c2f88de1d6c2a7df130b3b9b8edcbd6d816",

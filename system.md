@@ -47,6 +47,28 @@ The sampler expects one AMD GPU. The user needs read/write access to the devices
 The original Qwen command also passes the NPU device. Nano and Glimmer use only KFD and DRI.
 A missing device, group or memlock permission can prevent Podman from starting.
 
+## Crucible admission
+
+28 December 2026 · [Nano 0.62.0](profiles/nano-crucible-062.md)
+needed an estimated 57.85 GiB for four streams. A retry failed despite
+58.35 GiB in `MemAvailable`. On this host the admission check subtracted
+3.66 GiB of free contiguous memory (CMA), leaving 54.69 GiB.
+
+```sh
+grep -E '^(MemAvailable|CmaFree|Shmem|SwapFree):' /proc/meminfo
+grep nr_free_cma /proc/vmstat
+df -h /tmp
+```
+
+On this kernel a reboot with `kho=off` disabled the kexec handover
+scratch reservation. `CmaFree` read zero and the same profile started.
+The reboot also changed host state. Check the counters before considering
+a boot change. The observation is specific to this kernel and workload.
+Keep a known working boot entry and use it to revert any experiment.
+
+The two new Nano profiles run directly on Linux. The Podman instructions
+below apply to Gufo.
+
 ## Running the commands
 
 Use Bash from the repository root. Pick an empty directory **outside** the checkout.

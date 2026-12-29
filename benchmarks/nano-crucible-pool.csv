@@ -1,0 +1,9 @@
+stage,allocated_segments,limit_segments,capacity,active,cached,free,cold_evictions,pressure_shrink_evictions,idle_shrink_evictions,segment_expands,segment_shrinks
+after-init,8,9,524288,63168,343488,117632,0,0,0,0,0
+after-grow,8,9,524288,0,498112,26176,2108,0,0,0,0
+after-follow1,8,9,524288,98432,387456,38400,5393,214,0,1,1
+after-follow2,8,9,524288,0,485760,38528,8501,214,0,1,1
+after-parallel,8,9,524288,162752,328384,33152,13740,214,0,2,2
+after-growA2,8,9,524288,224768,294592,4928,13740,214,0,2,2
+after-idle,8,9,524288,0,519296,4992,13740,214,0,2,2
+end,8,9,524288,0,524224,64,17085,215,0,3,3

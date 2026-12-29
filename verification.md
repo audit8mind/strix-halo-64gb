@@ -1,5 +1,27 @@
 # Verification
 
+## NemoChonk Nano · 28–29 December 2026
+
+- [Crucible](benchmarks/nano-crucible-replay.md) · Matched 57 client
+  rows to 57 engine events by run, prompt size, cached and output counts.
+  Excluded duplicate pair summaries. Kept invalid and missed lookups
+  marked. The field sample uses a separate log and includes benchmark
+  traffic. Only aggregated field measurements are published.
+- [Concurrency](benchmarks/nano-crucible-concurrency.md) · Checked eight
+  pool snapshots, cumulative counters and the two successful decode
+  windows against engine records. The generic summary file was reused
+  for a different model. Only the Nano run logs supply these rates.
+- [Diet Vulkan](benchmarks/nano-diet-vulkan.md) · Checked six slot
+  layouts, evaluated token counts, replays and output counts against
+  server logs. Checked the image request separately. The test did not
+  grade the answer or fill the configured contexts.
+- [Build environment](engines/crucible/rocm-10.2-build.md) · Checked SDK
+  package versions, CMake settings, binaries and plugin linkage. The
+  standalone install recipes have not been rerun on a fresh host.
+
+The model and build pins are in [sources.json](sources.json). No model
+files, private prompts or raw server logs are supplied.
+
 ## Glimmer INT4, six sessions, 24 December 2026
 
 Checked the takeover record against the live acceptance files: six slots
