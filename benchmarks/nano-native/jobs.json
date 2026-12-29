@@ -1,0 +1,30 @@
+{
+  "code": [
+    4352,
+    "Build a substantial, executable Python 3 library for scheduling a fleet of battery-powered research buoys that share a satellite link. Use only the standard library. Deliver source code only. Integrate each part into one coherent module with type hints, detailed docstrings and worked examples. Include immutable observations and deadlines, input validation, priority queues, daylight-aware energy accounting, a discrete event simulator, deterministic retry scheduling, a rolling fairness budget, compact disk checkpoints, an audit trace, an argparse CLI, fault injection and a reproducible demonstration. Finish with a unittest suite of at least thirty independent tests covering invariants, corner cases, recovery and end-to-end scenarios. Write all implementations and tests in full, with no placeholder bodies or omissions. Aim for at least 500 lines."
+  ],
+  "analysis": [
+    4864,
+    "Write a practical technical assessment for a small observatory designing its next ten years of image storage. It collects 3,600 images of 64 MiB on each of 200 clear nights per year. There are two remote sites, one shared 100 Mbit/s uplink and daily access windows of six hours. The images can be losslessly compressed to 62 percent of the input size. Compare object storage, removable media and a hybrid system. Work through units, backlogs, downtime, index design, error detection, cost modelling, restoration, migration, replication and staffing. Specify assumptions and show arithmetic. Write twelve detailed sections of at least 350 words each, then a clear recommendation, a risk register and ten acceptance exercises. Start with the capacity calculation."
+  ],
+  "prose": [
+    3072,
+    "Write an original field journal in sixteen dated chapters of 250 to 300 words each. The narrator is a surveyor and amateur naturalist mapping a chain of tidal islands across four seasons. Give each entry its own observation, practical problem and decision. Track the changing position of the channel markers, the habits of one returning bird and the slowly developing trust between the surveyor and the keeper of the ferry. Use sensory detail, precise measurements and restrained humour. Begin with the first crossing, write every chapter in full, and end with an unexpected use for the completed chart."
+  ],
+  "short": [
+    416,
+    "Provide a complete Python implementation of a weighted moving-average sensor filter with irregular sample intervals, rejection of invalid samples and an explicit reset. Include type hints, clear comments and twelve independent unittest methods including tests for invalid input, large time gaps and numerical stability. Begin with the code."
+  ],
+  "final": [
+    896,
+    "Design a laboratory notebook parser in Python that reads a line-oriented sample log, validates units, groups repeated measurements and produces a compact CSV report. Supply the complete module, a CLI with help, five realistic input examples and a test suite of at least fifteen fully implemented tests. Explain each data-integrity decision in a short docstring and include a reproducible end-to-end example. Start with the source code."
+  ],
+  "abcode": [
+    384,
+    "Implement a Python package for immutable event logs, including the parser, stable grouping, iteration, export, indexing, and extensive unit tests. Give complete well-commented code, at least 300 lines. Begin with imports."
+  ],
+  "abprose": [
+    384,
+    "Write an in-depth engineering manual about designing, operating, measuring and maintaining a small observatory. Write 25 substantial chapters with concrete examples. Start directly with the first chapter."
+  ]
+}

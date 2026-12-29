@@ -1,5 +1,49 @@
 # Verification
 
+## Native K384 · 29 December 2026
+
+Reconstructed the [experimental patch](engines/crucible/native-k384/README.md)
+against Crucible commit `426f5d8`. Matched both internal source stages
+against the build manifest before adapting the map envelope, tests and
+paths. Verified clean application and static wiring. Read the original
+router tensors with the standalone extractor and confirmed all 10,752
+ordered IDs and their bias bits.
+
+Repeated the setup from a fresh checkout on the same Ubuntu 26.04 host.
+Used a new ROCm 10.2 environment, unmodified upstream Git objects and
+cached distribution packages in an isolated directory. The Ubuntu
+packages were checked against the package index and all 169 registry
+archives against `Cargo.lock`. No earlier build tree, plugin, executable
+or generated map was used. Network installation on a blank host and a
+second machine remain unverified.
+
+The extractor rehashed the GGUF and seven native files and reproduced
+the pinned 40,972-byte map. All three host plans passed. Building the
+compact plugin and CLI with one build job took 7 min 26 s. The plugin
+resolved HIP and HSA from the new SDK. Both package checksums and
+`diet-check --full` passed. The [launch profile](profiles/nano-native-k384.md)
+returned `READY` for the short GPU probe with 28 fresh input tokens and
+two output tokens. The server advertised vision. No new images were tested.
+
+For the [four-client run](benchmarks/nano-native/README.md), checked the
+eight streams against the engine journal and the order of 13,132 output
+IDs against the saved SSE events. Replayed those events offline through
+the public parser. Recalculated all five shared intervals from delivery
+timestamps. Rechecked power means and matching session states against
+the separate host samples.
+
+For the [clean build check](benchmarks/nano-native/README.md#clean-build-check--29-december-2026),
+matched all eight HTTP counts to engine turns, including fresh and
+cached input, output, draft proposals, acceptances and finish reasons.
+Recalculated the five shared delivery windows from the numeric export.
+The initial client attempt failed the zero-reuse check. Its seven
+submitted jobs are excluded from the complete run.
+
+The [capacity and power report](benchmarks/nano-native/limits.md)
+uses separate trials. Its three 120 W mixed attempts each failed
+the exact cache comparison. The capacity, exhaustion and power tests
+were not repeated.
+
 ## NemoChonk Nano · 28–29 December 2026
 
 - [Crucible](benchmarks/nano-crucible-replay.md) · Matched 57 client

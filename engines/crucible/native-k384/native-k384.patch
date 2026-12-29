@@ -1,0 +1,1265 @@
+diff --git a/engine/ffi/nemochonk_backend.h b/engine/ffi/nemochonk_backend.h
+index b4f8e3c83cf758bedd758646a5badbdd0a317d2a..3608daf56552b68c916f728c09b06b2deeb17c2e 100644
+--- a/engine/ffi/nemochonk_backend.h
++++ b/engine/ffi/nemochonk_backend.h
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ #pragma once
+ #include "nemochonk_cache.h"
+ #include "nemochonk_prompt_fifo.h"
+@@ -2417,6 +2418,10 @@ template<class Network> class NemoEngine final : public ffi::EngineBackend {
+       const uint64_t raw_pages = kv_avail / kNemoPageBudgetBytes;
+       const uint64_t max_uma_pages = raw_pages > uint64_t(cfg.slots) ? (raw_pages - uint64_t(cfg.slots)) : 0;
+       const uint64_t max_uma_segs = max_uma_pages / kKvDefaultPagesPerSegment;
++      // Do not silently shrink an explicit floor when available UMA falls
++      // between Rust admission and session creation.
++      if (cfg.kv_min_segments > kKvMaxSegments || uint64_t(cfg.kv_min_segments) > max_uma_segs)
++        throw ffi::Failure(CRUCIBLE_E_REFUSED,"NemoChonk cannot honor --kv-min-segments");
+       if (max_uma_pages < min_pages || max_uma_segs < uint64_t(min_ctx_segs)) {
+         throw ffi::Failure(CRUCIBLE_E_REFUSED,"NemoChonk unified KV pool needs more free UMA memory for this context");
+       }
+diff --git a/engine/model/nemochonk/expert_map.h b/engine/model/nemochonk/expert_map.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..20a37245195e6daf54c42c4979cc035863a77abf
+--- /dev/null
++++ b/engine/model/nemochonk/expert_map.h
+@@ -0,0 +1,131 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++#pragma once
++#include "schema.h"
++#include "../../runtime/sha256.h"
++#include "../../exl3/safetensors.h"
++#include "../../switches.h"
++#include <bitset>
++#include <cstring>
++#include <limits>
++
++namespace crucible::nemochonk {
++inline constexpr std::string_view kMapFileSha = "0e8507ba24c2ad8f272222176360d36367558c23f9b1cfbc536b473c65d270df";
++inline constexpr std::string_view kMapPayloadSha = "b175fd85f7451f5e9add4ee3241612ad7aa4ac24acf7f5b6464fc757ca88ba15";
++inline constexpr std::array<int,kMoe> kBlocks = {
++    3,4,5,7,8,9,10,12,13,14,15,17,18,19,20,22,23,24,25,27,28,29,30,32,33,34,36,37};
++inline constexpr auto kMainLayers = [] {
++  std::array<int,kMoe> out{};
++  int j=0;
++  for (int i=1;i<int(kPattern.size());++i) if (kPattern[i]=='E') out[j++]=i-1;
++  return out;
++}();
++static_assert(std::count(kPattern.begin(),kPattern.end(),'E') == kMoe);
++
++inline std::string DietDigest(std::string_view text) {
++  Sha256 h;
++  h.Update(reinterpret_cast<const uint8_t*>(text.data()), text.size());
++  return h.HexDigest();
++}
++inline std::string ExpertIdentity() {
++  if constexpr (!kUsesDiet) return "";
++  return std::string(kCompact ? "|diet-v1=compact384:" : "|diet-v1=masked512:") + std::string(kMapPayloadSha);
++}
++
++class ExpertPlan {
++  using Row = std::array<uint16_t,384>;
++  std::array<Row,kMoe> ids_{};
++  std::array<std::bitset<kExperts>,kMoe> keep_{};
++  std::unordered_map<std::string,int> router_;
++  ExpertPlan() = default;
++  static void Check(bool ok) {
++    if (!ok) throw std::runtime_error("NemoChonk: invalid or unpinned Diet expert map");
++  }
++ public:
++  static ExpertPlan Parse(std::string_view text) {
++    ExpertPlan p;
++    if constexpr (!kUsesDiet) { Check(text.empty()); return p; }
++    // The immutable file pin covers the metadata and rejects duplicate/trailing JSON.
++    Check(DietDigest(text)==kMapFileSha);
++    st::Scanner s(text,"expert map",true);
++    s.Expect('{'); Check(s.Str()=="meta"); s.Expect(':'); s.Skip(); s.Expect(',');
++    Check(s.Str()=="mapping"); s.Expect(':'); s.Expect('{');
++    for (int g=0;g<kMoe;++g) {
++      if (g) s.Expect(',');
++      Check(s.Str()==std::to_string(kBlocks[g])); s.Expect(':');
++      const auto row=s.IntArray();
++      Check(row.size()==384);
++      for (int i=0;i<384;++i) {
++        Check(row[i]>=0 && row[i]<kExperts && (!i || row[i]>row[i-1]));
++        p.keep_[g].set(size_t(row[i]));
++        if constexpr (kCompact) p.ids_[g][i]=uint16_t(row[i]);
++      }
++      const std::string prefix="layers."+std::to_string(kMainLayers[g]);
++      if constexpr (kCompact) p.router_.emplace(prefix+".gate.weight",g);
++      p.router_.emplace(prefix+".router_biases",g);
++    }
++    s.Expect('}'); s.Expect('}'); s.Finish();
++    return p;
++  }
++  void Apply(Layout& schema) const {
++    if constexpr (kCompact) {
++      for (int g=0;g<kMoe;++g) for (int e=0;e<kExperts;++e) if (!keep_[g][e]) {
++        const auto prefix="layers."+std::to_string(kMainLayers[g])+".experts."+std::to_string(e);
++        for (auto suffix : {".w1.weight",".w1.weight_scale",".w2.weight",".w2.weight_scale"})
++          schema.at(prefix+suffix).resident=false;
++      }
++    }
++  }
++  // All HIP packers and the streaming fallback use this reader. Offset is
++  // relative to the tensor, including slices that start inside a row.
++  template<class Source>
++  void Read(const Source& f, const std::string& name, uint64_t base, size_t offset,
++            void* dest, size_t size) const {
++    if constexpr (!kUsesDiet) return f.Read(base+offset,dest,size);
++    const auto it=router_.find(name);
++    if (it==router_.end()) return f.Read(base+offset,dest,size);
++    const int g=it->second;
++    const bool bias=name.ends_with(".router_biases");
++    const size_t stride=bias ? sizeof(float) : kWidth*sizeof(uint16_t);
++    const size_t full=kExperts*stride;
++    Check(offset<=full && size<=full-offset);
++    const float masked=-std::numeric_limits<float>::infinity();
++    if constexpr (kMaskedReference) {
++      // Identity gate and tables. Only the original-coordinate bias changes.
++      Check(bias);
++      std::array<float,kExperts> values;
++      f.Read(base,values.data(),sizeof(values));
++      for (int e=0;e<kExperts;++e) if (!keep_[g][e]) values[e]=masked;
++      std::memcpy(dest,reinterpret_cast<const uint8_t*>(values.data())+offset,size);
++    } else if constexpr (kCompact) {
++      std::vector<uint8_t> source(full);
++      f.Read(base,source.data(),full);
++      auto* dst=static_cast<uint8_t*>(dest);
++      while (size) {
++        const size_t i=offset/stride, col=offset%stride, n=std::min(size,stride-col);
++        if (i<kMainExperts) std::memcpy(dst,source.data()+size_t(ids_[g][i])*stride+col,n);
++        else if (bias) std::memcpy(dst,reinterpret_cast<const uint8_t*>(&masked)+col,n);
++        else std::memset(dst,0,n);
++        size-=n; offset+=n; dst+=n;
++      }
++    }
++  }
++  template<class Lookup>
++  auto Tables(Lookup lookup) const {
++    using T=decltype(lookup(std::string{}));
++    std::vector<T> out;
++    out.reserve((kMoe+1)*4*kExperts);
++    for (int g=0;g<=kMoe;++g) {
++      const auto prefix=(g==kMoe ? std::string("mtp_layers.0") : "layers."+std::to_string(kMainLayers[g]))+".experts.";
++      for (auto suffix : {".w1.weight",".w1.weight_scale",".w2.weight",".w2.weight_scale"}) {
++        for (int i=0;i<kExperts;++i) {
++          if (PadSlot(g,i)) { out.emplace_back(); continue; }
++          int original=i;
++          if constexpr (kCompact) if (g!=kMoe) original=ids_[g][i];
++          out.push_back(lookup(prefix+std::to_string(original)+suffix));
++        }
++      }
++    }
++    return out;
++  }
++};
++}  // namespace crucible::nemochonk
+diff --git a/engine/model/nemochonk/k384_host_test.cc b/engine/model/nemochonk/k384_host_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..e204452cd2f3385324a817598664791e562a0b3e
+--- /dev/null
++++ b/engine/model/nemochonk/k384_host_test.cc
+@@ -0,0 +1,169 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++// No HIP initialization. Run through tools/diet/host-tests.sh.
++#include "weights.h"
++#include "runtime/kv_page_pool_types.h"
++#include "kernels/huffman.h"
++#include "k384_routing_test.cc"
++#include <fstream>
++#include <iostream>
++#include <unordered_set>
++using namespace crucible::nemochonk;
++
++template<class F> void Reject(F f) {
++  try { f(); } catch (const std::exception&) { return; }
++  throw std::runtime_error("invalid input was accepted");
++}
++
++int main(int argc, char** argv) try {
++  Require(argc==3,"expected checkpoint and independent ID fixture");
++  const std::string root=argv[1];
++  ValidateParams(ReadText(root+"/params.json"));
++  auto plan=LoadExpertPlan();
++  if constexpr (kUsesDiet) {
++    auto text=ReadText(crucible::SwitchText("CRUCIBLE_NEMO_EXPERT_MAP"));
++    Reject([&]{ExpertPlan::Parse(text+" ");});
++    Reject([&]{ExpertPlan::Parse(text.substr(0,text.size()-3));});
++    auto bad=text; bad.at(bad.find('[',bad.find("\"mapping\""))+1)='9';
++    Reject([&]{ExpertPlan::Parse(bad);});
++  }
++  auto schema=Schema(true);
++  plan.Apply(schema);
++  auto index=ParseIndex(ReadText(root+"/consolidated.safetensors.index.json"),schema);
++  auto offsets=ValidateShards(root,schema,index);
++  Require(offsets.size()==60861,"schema coverage");
++  {
++    auto text=Schema(false,true);
++    plan.Apply(text);
++    size_t tower=0;
++    for(const auto& [name,t]:text) {
++      const bool image=schema::IsVisionTensor(name);
++      tower+=image;
++      Require(t.resident==(schema.at(name).resident && !image && !name.ends_with(".qscale_weight")),
++              "text-only raw BF16 residency");
++    }
++    Require(tower==276 && ValidateShards(root,text,index)==offsets,"text-only coverage");
++  }
++  const auto key="layers.12.experts.0.w1.weight";
++  Require(schema.at(key).resident==!kCompact,"first excluded tensor");
++  auto& tensor=schema.at(key);
++  tensor.dtype="I8"; Reject([&]{ValidateShards(root,schema,index);}); tensor.dtype="U8";
++  tensor.shape={2048,768}; Reject([&]{ValidateShards(root,schema,index);}); tensor.shape={4096,384};
++  auto wrong=index; wrong.at(key)=2;
++  Reject([&]{ValidateShards(root,schema,wrong);});
++  Layout tiny{{"keep",{"U8",{2}}},{"drop",{"U8",{2},false}}};
++  auto header=[](int a,int b) {
++    return std::string(R"({"keep":{"shape":[2],"dtype":"U8","data_offsets":[0,2]},"drop":{"shape":[2],"dtype":"U8","data_offsets":[)")+
++      std::to_string(a)+","+std::to_string(b)+"]}}";
++  };
++  Require(ParseNemoHeader(header(2,4),tiny,4).size()==2,"nonresident coverage");
++  for (auto [a,b] : {std::pair{1,3}, {3,5}, {4,2}, {2,5}}) Reject([&]{ParseNemoHeader(header(a,b),tiny,5);});
++  std::ifstream fixture(argv[2]);
++  auto tables=plan.Tables([&](const std::string& name){
++    Require(schema.at(name).resident,"table points to excluded weight"); return name;
++  });
++  Require(tables.size()==29*4*512,"table stride");
++  std::unordered_set<std::string> sample;
++  int blanks=0;
++  for (int g=0;g<=kMoe;++g) {
++    int layer; fixture>>layer;
++    Require(fixture.good() && layer==(g==kMoe ? -1 : kMainLayers[g]),"layer mapping");
++    const auto prefix=g==kMoe ? std::string("mtp_layers.0") : "layers."+std::to_string(layer);
++    std::vector<int> selected;
++    std::bitset<kExperts> kept;
++    for(int i=0;i<(g==kMoe ? 512 : 384);++i) {
++      int id;fixture>>id;Require(fixture.good() && id>=0 && id<512,"fixture read");
++      kept.set(id); selected.push_back(id);
++    }
++    if (!kUsesDiet) { selected.resize(512);std::iota(selected.begin(),selected.end(),0);kept.set(); }
++    int plane=0;
++    for (auto suffix : {".w1.weight",".w1.weight_scale",".w2.weight",".w2.weight_scale"}) {
++      for(int slot=0;slot<512;++slot) {
++        auto name=tables.at((g*4+plane)*512+slot);
++        if (g!=kMoe && kCompact && slot>=384) {
++          Require(name.empty(),"non-null pad");++blanks;continue;
++        }
++        int id=kCompact && g!=kMoe ? selected.at(slot) : slot;
++        Require(name==prefix+".experts."+std::to_string(id)+suffix,"expert plane mismatch");
++        if (slot==8 || slot==383 || slot==511) sample.insert(name);
++      }
++      ++plane;
++    }
++    std::vector<uint16_t> orig(512*kWidth),gate(orig.size());
++    float bias[512],base[512];
++    auto read_pair=[&](std::string name,void* raw,void* actual,size_t bytes) {
++      File f(root+"/"+Shard(index.at(name)));
++      auto p=offsets.at(name);f.Read(p,raw,bytes);
++      plan.Read(f,name,p,0,actual,bytes);
++      std::vector<uint8_t> split(bytes);
++      const size_t cut=bytes/2+1;
++      plan.Read(f,name,p,0,split.data(),cut);
++      plan.Read(f,name,p,cut,split.data()+cut,bytes-cut);
++      Require(!std::memcmp(actual,split.data(),bytes),"unaligned slice mismatch");
++      sample.insert(name);
++    };
++    read_pair(prefix+".gate.weight",orig.data(),gate.data(),orig.size()*2);
++    read_pair(prefix+".router_biases",base,bias,sizeof(bias));
++    for (int e=0;e<512;++e) {
++      const bool compact=g!=kMoe && kCompact;
++      const bool pad=compact && e>=384;
++      const int row=compact && !pad ? selected[e] : e;
++      if(pad || (kMaskedReference && !kept[e])) Require(bias[e]==-INFINITY,"unmasked exclusion");
++      else Require(std::memcmp(bias+e,base+row,sizeof(float))==0,"bias mismatch");
++      auto* r=gate.data()+e*kWidth;
++      if(pad) Require(std::all_of(r,r+kWidth,[](auto v){return v==0;}),"pad gate");
++      else Require(!std::memcmp(r,orig.data()+row*kWidth,2*kWidth),"gate mismatch");
++    }
++    // Exercise the production lossless codec on the transformed BF16
++    // gates. Decode every row, including zero-filled compact padding.
++    Require(LosslessProjection(prefix+".gate",kWidth),"unexpected gate projection type");
++    auto packed=kernels::huffman::Pack(gate);
++    Require(packed.rows.size()==512,"wrong gate row count");
++    for (size_t i=0;i<512;++i) {
++      auto row=kernels::huffman::DecodeRow(packed,i);
++      Require(std::equal(row.begin(),row.end(),gate.begin()+i*kWidth),"Huffman gate mismatch");
++    }
++    if(g!=kMoe) CheckRouting(orig,gate,base,bias,selected);
++    else Require(!std::memcmp(orig.data(),gate.data(),orig.size()*2) && !std::memcmp(bias,base,sizeof(base)),"draft changed");
++  }
++  Require(blanks==(kCompact ? 14336 : 0),"pad count");
++  uint64_t aligned=0,vision=0,skipped=0;int dropped=0;
++  sample.insert("vision_encoder.patch_conv.weight");
++  for(auto& [name,t] : schema) {
++    if(!t.resident) { ++dropped;skipped+=t.Bytes(); }
++    else if(schema::IsVisionTensor(name)) vision+=t.Bytes();
++    else aligned+=Aligned(t.Bytes());
++    t.resident=t.resident && sample.count(name);
++  }
++  Require(aligned==kResident && vision==3339231232 && skipped==kRemovedRaw && dropped==blanks,"arena accounting");
++  // Reopen every real shard through Stream, retaining a bounded subset for CPU tests.
++  size_t seen=0;
++  Stream(root,schema,index,[&](const std::string& name,size_t offset,const uint8_t* data,size_t size) {
++    Require(sample.contains(name),"unexpected stream name");
++    File f(root+"/"+Shard(index.at(name)));
++    std::vector<uint8_t> expected(size);
++    plan.Read(f,name,offsets.at(name),offset,expected.data(),size);
++    Require(!std::memcmp(data,expected.data(),size),"stream and pack reader differ");
++    if (!offset) ++seen;
++  },1048577,&plan);
++  Require(seen==sample.size(),"missing sample");
++  std::cout<<"verified headers="<<index.size()<<" dropped="<<dropped<<" streamed="<<seen
++           <<" routing=672 huffman_rows=14848 draft=512 vision="<<vision<<" aligned="<<aligned<<"\n";
++  std::cout<<"spill "<<trunk::FormatSpillIdentityKey({.ckpt=root,.draft=true})<<"\n";
++  for (int ctx : {4096,524288,1048576}) for(int exact : {0,1}) for(int vis : {0,1})
++    for (auto mode : {trunk::NativePrefill::kOff,trunk::NativePrefill::kMx8,trunk::NativePrefill::kBf16,trunk::NativePrefill::kAll}) {
++      const auto overlay=trunk::NativePrefillReservation(mode);
++      if(exact && overlay) { Reject([&]{Reservation(ctx,exact,vis,mode);}); continue; }
++      std::cout<<"reservation "<<ctx<<" "<<exact<<" "<<vis<<" "<<overlay<<" "<<Reservation(ctx,exact,vis,mode)<<"\n";
++    }
++  for (int slots : {4,2}) {
++    const int ctx=2097152/slots;
++    const auto floor=32ULL*crucible::kKvDefaultPagesPerSegment;
++    Require(floor*crucible::kKvPageTokens==uint64_t(ctx)*slots,"incorrect KV floor");
++    for (auto mode : {trunk::NativePrefill::kOff,trunk::NativePrefill::kAll}) {
++      const auto bytes=Reservation(ctx,false,true,mode)+AdditionalReservation(ctx,slots,true,0)
++        +(floor+slots-ctx/crucible::kKvPageTokens)*crucible::kNemoPageBudgetBytes;
++      std::cout<<"pool "<<slots<<" "<<ctx<<" "<<trunk::NativePrefillReservation(mode)<<" "<<bytes<<"\n";
++    }
++  }
++  return 0;
++} catch(const std::exception& e) { std::cerr<<e.what()<<"\n";return 1; }
+diff --git a/engine/model/nemochonk/k384_routing_test.cc b/engine/model/nemochonk/k384_routing_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ad9c64bd5e7fc90bfa04f479379cfab89c4c86e
+--- /dev/null
++++ b/engine/model/nemochonk/k384_routing_test.cc
+@@ -0,0 +1,41 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++// Phase 1b CPU reference. This file is included by k384_host_test.cc.
++#include "ops.h"
++#include <numeric>
++
++// Expected IDs come from Python's independent JSON parser and the checkpoint index.
++// Compute logits separately on the original and runtime matrices. Compare in original coordinates.
++static void CheckRouting(const std::vector<uint16_t>& original, const std::vector<uint16_t>& runtime,
++                         const float* original_bias, const float* runtime_bias,
++                         const std::vector<int>& slots) {
++  using namespace crucible::nemochonk;
++  for (int pattern=0;pattern<8;++pattern) {
++    float ref[kExperts]{}, got[kExperts]{};
++    for (int e=0;e<kExperts;++e) {
++      for (int j=0;j<(pattern ? 37 : 0);++j) {
++        const int col=(j*151+pattern*41)%kWidth;
++        float h=float((j*7+pattern)%17-8)/8.f;
++        ref[e]+=UnpackBf(original[e*kWidth+col])*h;
++        got[e]+=UnpackBf(runtime[e*kWidth+col])*h;
++      }
++    }
++    std::vector<int> expected=slots;
++    auto value=[&](int i){return 1.f/(1.f+std::exp(-ref[i]));};
++    auto score=[&](int i){return value(i)+original_bias[i];};
++    std::sort(expected.begin(),expected.end(),[&](int a,int b){
++      return score(a)>score(b) || (score(a)==score(b) && a<b);
++    });
++    for (int top : {1,10,32}) {
++      int result[32]{}; float weights[32]{};
++      CpuOps::Route(result,weights,got,runtime_bias,1,MoeRoute{top,false,false});
++      float sum=0;
++      for(int i=0;i<top;++i) sum+=value(expected[i]);
++      for(int i=0;i<top;++i) {
++        Require(result[i]>=0 && result[i]<kMainExperts,"padding reached CPU routing");
++        int id=kCompact ? slots.at(result[i]) : result[i];
++        Require(id==expected[i],"top-k original ID mismatch");
++        Require(std::isfinite(weights[i]) && std::abs(weights[i]-value(id)/sum*3.16f)<1e-5f,"mixture mismatch");
++      }
++    }
++  }
++}
+diff --git a/engine/model/nemochonk/kernels/decode.h b/engine/model/nemochonk/kernels/decode.h
+index 8c1cbae98fce81773d5da6376786b20533e68ff9..783ea91af7fedaa1a8638ec6fe962c595565beb3 100644
+--- a/engine/model/nemochonk/kernels/decode.h
++++ b/engine/model/nemochonk/kernels/decode.h
+@@ -1,7 +1,9 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ // SPDX-License-Identifier: Apache-2.0
+ #pragma once
+ 
+ #include "formats.h"
++#include "../schema.h"
+ #include "expert_scales.h"
+ #include "../../../gfx1151/cache_hints.h"
+ #include "../../../gfx1151/channel_stagger.h"
+@@ -95,6 +97,8 @@ __host__ __device__ __forceinline__ unsigned W2Offset(unsigned i) {
+ template<class = void>
+ __global__ void StripeW2(uint8_t* const* planes) {
+   const int group = blockIdx.z, id = blockIdx.y, strip = blockIdx.x;
++  // The entire block handles one expert. No thread accesses a padded plane.
++  if (PadSlot(group, id)) return;
+   auto* w = reinterpret_cast<U32x4*>(planes[(group*4+2)*linear::kExperts+id])+strip*2048;
+   // Only the lower index of each pair writes the two strips. The diagonal
+   // already has its final layout.
+diff --git a/engine/model/nemochonk/loader.h b/engine/model/nemochonk/loader.h
+index 4108571625cda5f345fad44d4dd0e5528fe0f4af..ed1a4737dba22781a66da35005a690f56f4b99a4 100644
+--- a/engine/model/nemochonk/loader.h
++++ b/engine/model/nemochonk/loader.h
+@@ -1,6 +1,7 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ #pragma once
+ 
+-#include "schema.h"
++#include "expert_map.h"
+ #include "../../exl3/safetensors.h"
+ #include "../../runtime/sha256.h"
+ #include <algorithm>
+@@ -141,9 +142,40 @@ inline std::vector<Entry> ParseNemoHeader(std::string_view text, const Layout& s
+   return entries;
+ }
+ 
++inline ExpertPlan LoadExpertPlan() {
++  const char* env=SwitchText("CRUCIBLE_NEMO_EXPERT_MAP");
++  if constexpr (!kUsesDiet) {
++    Require(!env,"stock K512 does not accept an expert map");
++    return ExpertPlan::Parse({});
++  }
++  Require(env && *env,"Diet build requires CRUCIBLE_NEMO_EXPERT_MAP");
++  Require(!SwitchText("CRUCIBLE_ROUTER_BIAS"),"Diet does not support router-bias sidecars");
++  return ExpertPlan::Parse(ReadText(env));
++}
++
++using TensorOffsets = std::unordered_map<std::string,uint64_t>;
++// Validate every original tensor including nonresident weights before allocation.
++inline TensorOffsets ValidateShards(const std::string& root, const Layout& schema, const Index& index) {
++  std::array<uint64_t,4> sizes{};
++  Require(index.size()==schema.size(),"incomplete tensor index");
++  for (const auto& [key,t] : schema) sizes.at(index.at(key))+=t.Bytes();
++  TensorOffsets offsets;
++  for (int i=0;i<4;++i) {
++    File file(root+"/"+Shard(i));
++    auto header=file.Header();
++    Require(file.size-8-header.size()==sizes[i],"incomplete shard");
++    for (const auto& e : ParseNemoHeader(header,schema,sizes[i])) {
++      Require(index.at(e.name)==i,"wrong shard");
++      Require(offsets.emplace(e.name,8+header.size()+e.start).second,"duplicate tensor");
++    }
++  }
++  Require(offsets.size()==index.size(),"missing tensors");
++  return offsets;
++}
++
+ // Copy is synchronous: the next chunk reuses the same host storage. Only one shard is open.
+ template<class Copy> void Stream(const std::string& root, const Layout& schema, const Index& index,
+-                                 Copy copy, size_t chunk = kStage) {
++                                 Copy copy, size_t chunk = kStage, const ExpertPlan* plan = nullptr) {
+   Require(chunk && chunk <= kStage, "invalid staging size");
+   std::vector<uint8_t> staging(chunk);
+   size_t count = 0;
+@@ -158,7 +190,8 @@ template<class Copy> void Stream(const std::string& root, const Layout& schema,
+       if (!schema.at(e.name).resident) continue;
+       for (auto p = e.start; p < e.end;) {
+         const auto bytes = std::min<uint64_t>(chunk,e.end-p);
+-        file.Read(base+p, staging.data(), bytes);
++        if (plan) plan->Read(file,e.name,base+e.start,p-e.start,staging.data(),bytes);
++        else file.Read(base+p,staging.data(),bytes);
+         copy(e.name, p-e.start, staging.data(), bytes);
+         p += bytes;
+       }
+diff --git a/engine/model/nemochonk/schema.h b/engine/model/nemochonk/schema.h
+index 0875cd6dfed7e73016fb90c98a609ad1e67aaa59..fc1fc55707f02eb22284f48477f1b2436db168df 100644
+--- a/engine/model/nemochonk/schema.h
++++ b/engine/model/nemochonk/schema.h
+@@ -1,7 +1,10 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ #pragma once
+ 
+ #include "../../layers/moe_routing_config.h"
+ #include <cstdint>
++#include <algorithm>
++#include <array>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -24,6 +27,29 @@ struct MoeRoute {
+ };
+ inline constexpr int kMaxSlots = 16;
+ inline constexpr int kGdp = 32, kDsa = 8, kMoe = 28, kExactChunk = 256;
++// Keep the complete on-disk schema and 512-wide device tables in all builds.
++#ifndef CRUCIBLE_NEMO_MAIN_EXPERTS
++#define CRUCIBLE_NEMO_MAIN_EXPERTS 512
++#endif
++#ifndef CRUCIBLE_NEMO_MASKED_REFERENCE
++#define CRUCIBLE_NEMO_MASKED_REFERENCE 0
++#endif
++inline constexpr int kMainExperts = CRUCIBLE_NEMO_MAIN_EXPERTS;
++inline constexpr int kDraftExperts = kExperts;
++inline constexpr bool kCompact = kMainExperts == 384;
++inline constexpr bool kMaskedReference = CRUCIBLE_NEMO_MASKED_REFERENCE;
++inline constexpr bool kUsesDiet = kCompact || kMaskedReference;
++static_assert((kMainExperts == 512 || kCompact) && !(kCompact && kMaskedReference));
++static_assert(kExperts == 512 && kMoe == 28 && kLatent == 768 && kInner == 4096);
++inline constexpr bool PadSlot(int group, int id) noexcept {
++  return group < kMoe && id >= kMainExperts;
++}
++static_assert(!PadSlot(0, kMainExperts-1) && !PadSlot(kMoe, 511));
++static_assert(PadSlot(kMoe-1, 384) == kCompact);
++inline constexpr uint64_t kRemovedExperts = uint64_t(kMoe)*(kExperts-kMainExperts);
++inline constexpr uint64_t kRemovedCodes = kRemovedExperts*kInner*kLatent;
++inline constexpr uint64_t kRemovedRaw = kRemovedCodes + kRemovedCodes/16;
++static_assert(!kCompact || (kRemovedCodes == 11274289152ULL && kRemovedRaw == 11978932224ULL));
+ #if defined(NEMOCHONK_PREFILL_16K)
+ inline constexpr int kPromptRows = 16384;
+ #elif defined(NEMOCHONK_WIDE_PREFILL)
+@@ -40,8 +66,8 @@ static constexpr int kChunk = kExactChunk;
+ // The batch-v1 client negotiates a 16-row grid. A native pass can cover multiple grid units.
+ inline constexpr int kPrefillGrid = 16;
+ static_assert(kChunk % kPrefillGrid == 0);
+-inline constexpr uint64_t kResident = 59944695040ULL;
+-inline constexpr uint64_t kPackedResident = 52712878784ULL;
++inline constexpr uint64_t kResident = 59944695040ULL - kRemovedRaw;
++inline constexpr uint64_t kPackedResident = 52712878784ULL - kRemovedCodes;  // Do not credit variable scale slabs.
+ inline constexpr uint64_t kTables = (kMoe + 1) * 4 * kExperts * sizeof(void*);
+ inline constexpr uint64_t Aligned(uint64_t bytes) { return (bytes + 255) & ~uint64_t(255); }
+ 
+diff --git a/engine/model/nemochonk/trunk_pack.h b/engine/model/nemochonk/trunk_pack.h
+index 5bebf68b8d4e54c45d76e74ed9460ca733fbc6b7..96fa1f299c7a242664b0f5044435dd633d24add5 100644
+--- a/engine/model/nemochonk/trunk_pack.h
++++ b/engine/model/nemochonk/trunk_pack.h
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ // SPDX-License-Identifier: Apache-2.0
+ #pragma once
+ #include "loader.h"
+@@ -187,7 +188,7 @@ inline std::string FormatSpillIdentityKey(const SpillIdentityParts& p) {
+   if (!p.trunk_digest.empty()) key += "|trunk=front-v1:" + std::string(p.trunk_digest);
+   if (!p.native_tag.empty()) key += "|native_prefill=" + std::string(p.native_tag);
+   if (p.draft && !p.draft_overlay_sha.empty()) key += "|draft_overlay=" + std::string(p.draft_overlay_sha);
+-  return key;
++  return key + ExpertIdentity();
+ }
+ 
+ inline void CheckOption(const char* dir, bool exact) { (void)ParseOption(dir, exact); }
+diff --git a/engine/model/nemochonk/weights.h b/engine/model/nemochonk/weights.h
+index e2df496759845bed98dcf2723db214d795ed697a..9cdda519ae810e948ca5e2f31714a3837747ca3e 100644
+--- a/engine/model/nemochonk/weights.h
++++ b/engine/model/nemochonk/weights.h
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ #pragma once
+ #include "draft_loader.h"
+ #include "../../switches.h"
+@@ -109,13 +110,16 @@ inline uint64_t Reservation(int context, bool exact = true, bool vision = false,
+   uint64_t total = vision ? base + kVisionResident + kVisionWorkspaceBytes : base;
+ #ifdef __HIPCC__
+   const auto opt = trunk::ParseOption(SwitchText("CRUCIBLE_NEMO_TRUNK"), exact);
+-  const auto mode = native_override ? *native_override : opt.native_prefill;
+-  Require(!exact || mode == trunk::NativePrefill::kOff, "native prefill requires non-exact inference");
+-  if (!opt.dir.empty()) total = trunk::Reservation(total, trunk::Pack{});
+-  total += trunk::NativePrefillReservation(mode);
++  const auto mode = native_override.value_or(opt.native_prefill);
++  // Both Rust and C++ reserve the stock upper bound for an external trunk.
++  // Do not credit the sidecar's size reduction before it has been validated.
++  if (!opt.dir.empty())
++    Require(trunk::Reservation(total, trunk::Pack{})<=total, "trunk exceeds stock envelope");
+ #else
+-  (void)native_override;
++  const auto mode = native_override.value_or(trunk::NativePrefill::kOff);
+ #endif
++  Require(!exact || mode == trunk::NativePrefill::kOff, "native prefill requires non-exact inference");
++  total += trunk::NativePrefillReservation(mode);
+   return total;
+ }
+ // Admission at session creation covers only allocations after engine load.
+@@ -248,24 +252,9 @@ class Weights {
+ #endif
+     ValidateParams(ReadText(root + "/params.json"));
+     auto schema = Schema(vision_,raw_bf16_);
++    plan_.Apply(schema);
+     auto index = ParseIndex(ReadText(root + "/consolidated.safetensors.index.json"),schema);
+-    // Reject incomplete downloads before reserving tens of GiB. Stream checks the reopened files too.
+-#ifdef __HIPCC__
+-    std::unordered_map<std::string,uint64_t> offsets;
+-#endif
+-    std::array<uint64_t,4> sizes{};
+-    for (const auto& [key,t] : schema) sizes[index.at(key)] += t.Bytes();
+-    for (int i=0;i<4;++i) {
+-      File file(root + "/" + Shard(i));
+-      auto header = file.Header();
+-      Require(file.size-8-header.size() == sizes[i], "incomplete shard");
+-      for (const auto& e : ParseNemoHeader(header,schema,sizes[i])) {
+-        Require(index.at(e.name) == i, "wrong shard");
+-#ifdef __HIPCC__
+-        if (schema.at(e.name).dtype != "U8") offsets.emplace(e.name,8+header.size()+e.start);
+-#endif
+-      }
+-    }
++    const auto offsets = ValidateShards(root,schema,index);
+     // kResident already counts full BF16 weights plus .qscale_weight, so raw_bf16
+     // (which keeps BF16 weights and drops .qscale_weight) is strictly bounded by it.
+     const auto need = Reservation(context, exact_, vision_, native_prefill_override);
+@@ -314,7 +303,7 @@ class Weights {
+       }
+ #endif
+       Buffer::Upload(address_.at(key) + offset,src,size);
+-    });
++    }, kStage, &plan_);
+     MakeTables();
+ #ifdef __HIPCC__
+     draft.Finish();
+@@ -440,7 +429,7 @@ class Weights {
+     auto* w=reinterpret_cast<uint16_t*>(source.Data());
+     auto read=[&](const std::string& name, size_t start, size_t bytes, void* dst) {
+       File file(root+"/"+Shard(index.at(name)));
+-      file.Read(offsets.at(name)+start,dst,bytes);
++      plan_.Read(file,name,offsets.at(name),start,dst,bytes);
+       schema.at(name).resident=false;
+     };
+     // Pack complete rows into the final allocation. The two heads share
+@@ -545,7 +534,7 @@ class Weights {
+     auto read = [&](const std::string& name, void* dst) {
+       const auto& t = schema.at(name);
+       File file(root + "/" + Shard(index.at(name)));
+-      file.Read(offsets.at(name), dst, t.Bytes());
++      plan_.Read(file,name,offsets.at(name),0,dst,t.Bytes());
+     };
+ 
+     // Compact Q5_G32 (wq/wv/wo_gate) + Q4_G32 (wk, matching full-k54 decode precision) + Q6_G32 (wo)
+@@ -675,7 +664,7 @@ class Weights {
+     auto read = [&](const std::string& name, void* dst) {
+       auto& t = schema.at(name);
+       File file(root+"/"+Shard(index.at(name)));
+-      file.Read(offsets.at(name),dst,t.Bytes());
++      plan_.Read(file,name,offsets.at(name),0,dst,t.Bytes());
+       t.resident = false;  // Stream still checks the header, but skips this payload.
+     };
+     for (const auto& [name,t] : schema) {
+@@ -733,11 +722,15 @@ class Weights {
+   void ReorderW2() {
+     constexpr int batch=32;
+     static_assert(kExperts%batch==0);
++    static_assert(kMainExperts%batch==0, "pad skip needs batch-aligned main experts");
+     Buffer work(size_t(batch)*kernels::w2::kBytes);
+     auto* planes=reinterpret_cast<uint8_t* const*>(tables_.Data());
+-    for (int group=0;group<=kMoe;++group)
+-      for (int i=0;i<kExperts;i+=batch)
++    for (int group=0;group<=kMoe;++group) {
++      // Skip all main pads and reorder the complete draft group.
++      const int experts = group < kMoe ? kMainExperts : kDraftExperts;
++      for (int i=0;i<experts;i+=batch)
+         HIP_OK(kernels::sparse::Reorder(planes,(group*4+2)*kExperts+i,batch,work.Data(),nullptr));
++    }
+     HIP_OK(hipDeviceSynchronize());
+   }
+ 
+@@ -791,16 +784,11 @@ class Weights {
+       address_.emplace(key,arenas_[i].Data()+sizes[i]);
+     }
+   }
++  const ExpertPlan plan_ = LoadExpertPlan();
+   void MakeTables() {
+-    std::vector<const uint8_t*> pointers;
+-    auto group = [&](const std::string& prefix) {
+-      for (const auto* name : {".w1.weight",".w1.weight_scale",".w2.weight",".w2.weight_scale"})
+-        for (int i=0;i<kExperts;++i)
+-          pointers.push_back(address_.at(prefix + ".experts." + std::to_string(i) + name));
+-    };
+-    for (size_t i=1;i<kPattern.size();++i)
+-      if (kPattern[i]=='E') group("layers." + std::to_string(i-1));
+-    group("mtp_layers.0");
++    auto pointers=plan_.Tables([&](const std::string& name) -> const uint8_t* {
++      return address_.at(name);
++    });
+     Require(pointers.size()*sizeof(void*) == kTables,"incorrect expert layout");
+     tables_.Allocate(kTables);
+     Buffer::Upload(tables_.Data(),pointers.data(),kTables);
+diff --git a/engine/switches.h b/engine/switches.h
+index a62e06e63287ea7a0bd2a5aab6c75106c6bdabd6..b89c0ca56d9508fbe86ac9c791733a5555b62be8 100644
+--- a/engine/switches.h
++++ b/engine/switches.h
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ // The CRUCIBLE_* switch registry: the only list of engine switches and
+ // the only reader of the environment. A read goes through SwitchText (or a
+ // parser that takes a SwitchName): a name that is not in kSwitches or
+@@ -71,6 +72,9 @@ inline constexpr SwitchInfo kSwitches[] = {
+   {"CRUCIBLE_MOE_TOP_K", K::kProfile, "unset", "layers", 0, 0, SR, "runtime MoE active experts per token override (moe_routing_config.h; default: checkpoint native top_k); valid range 1..min(num_experts, kernel_max)"},
+   {"CRUCIBLE_MOE_WINDOW_PROBE", K::kBuild, "1", "exl3", 0, 0, N, "compile-time macro (moe_window_policy.h)"},
+   {"CRUCIBLE_MTP_SIDECAR", K::kExactSpeed, "unset", "model", 0, 20, SR, "tuned MTP draft head file (read only; drafts only)"},
++  {"CRUCIBLE_NEMO_EXPERT_MAP", K::kProfile, "unset", "model", 0, 0, SR, "Pinned Diet map for compact and masked Nano plugins"},
++  {"CRUCIBLE_NEMO_MAIN_EXPERTS", K::kBuild, "512", "model", 0, 0, N, "resident main experts per layer"},
++  {"CRUCIBLE_NEMO_MASKED_REFERENCE", K::kBuild, "0", "model", 0, 0, N, "mask excluded original expert IDs"},
+   {"CRUCIBLE_NEMO_REUSE_REPLY", K::kNumerics, "1", "model", 268, 0, SR, "1 (default): reuse committed Nano decode state directly across turns (skips FinishTail rebase, 512-token multi-slot cap, and per-slot prompt rebase banks; separate spill identity |reply=decode); 0: rollback to FinishTail prompt-reduction rebase (512-token multi-slot cap); CRUCIBLE_EXACT=1 ignores it and reuses exact state directly"},
+   {"CRUCIBLE_NEMO_TRUNK", K::kProfile, "unset", "model", 0, 0, SR, "Nano full-k54 EXL3 trunk directory (read only; non-exact inference); lossless native_prefill=all is ON by default in non-exact mode, override with ,native_prefill[=all|mx8|bf16|fp32_gdp|off]"},
+   {"CRUCIBLE_PACKED_ROWS", K::kExactSpeed, "auto", "serve", 0, 20, SR, "packed verify rows: unset auto (up to 32 from 4 decoders), else 8; 8..32 fixed"},
+diff --git a/rust/crucible-server/src/bin/crucible.rs b/rust/crucible-server/src/bin/crucible.rs
+index b2287badc37df6e7c14649440fcf42b9ae86b3a0..af597bb462613855264f9d785dc7246978ff5ba4 100644
+--- a/rust/crucible-server/src/bin/crucible.rs
++++ b/rust/crucible-server/src/bin/crucible.rs
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ //! Unified `crucible` CLI binary (Pillar 2 M3): zero-Python server and tooling front-end loading per-family engine
+ //! plugins (`libcrucible_qwen4.so`, `libcrucible_flashnext.so`, `libcrucible_glm5next.so`, `libcrucible_inkling2.so`, `libcrucible_deepseekv41.so`, `libcrucible_nemochonk.so`, ...) at runtime through `crucible_plugin_v1`.
+ fn usage_text(prog: &str) -> String {
+@@ -18,6 +19,55 @@ fn usage_text(prog: &str) -> String {
+     )
+ }
+ 
++// No dlopen, service startup, update check or inference.
++fn diet_check(root: &std::path::Path, full: bool) -> Result<(), String> {
++    use crucible_server::cli::{nemochonk as n, plugin_link};
++    use crucible_server::sched::backend;
++    let mode = n::PACKAGE.ok_or("not a Diet package")?;
++    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
++    if plugin_link::checkpoint_family(root) != "nemochonk" { return Err("expected Nano checkpoint".into()); }
++    let plugin = plugin_link::find_plugin("nemochonk", std::env::var("CRUCIBLE_PLUGIN_DIR").ok().as_deref(), Some(&exe))
++        .ok_or("missing Nano plugin")?;
++    n::verify_plugin(&plugin)?;
++    let env = backend::os_environ();
++    let (kept, _) = backend::engine_environment(&env, Some(root));
++    let key = "CRUCIBLE_NEMO_EXPERT_MAP";
++    if kept.get(key) != env.get(key) { return Err("engine filter removed Diet map".into()); }
++    n::verify_plan()?;
++    n::check_snapshot(root)?;
++    if full { n::verify_payloads(root)?; }
++    // Exercise the real serve parser and UMA admission without allocating a
++    // context, probing hardware, creating a state directory or starting HIP.
++    use crucible_server::cli::zero_config::prepare_serve_with;
++    let host = n::host_from_meminfo("MemTotal: 134217728 kB\nMemAvailable: 125829120 kB\n")?;
++    for (streams, ctx) in [(4, 524288), (2, 1048576)] {
++        let argv = vec![
++            exe.display().to_string(), root.display().to_string(),
++            "--offline".into(), "--no-update-check".into(), "--vision".into(),
++            "--ctx".into(), ctx.to_string(), "--streams".into(), streams.to_string(),
++            "--kv-min-segments".into(), "32".into(), "--conversation-cache-mib".into(), "512".into(),
++            "--memory-reserve-gib".into(), "2".into(),
++        ];
++        let prepared = prepare_serve_with(&argv, None, &host, &Default::default(), &Default::default())?;
++        let expected = format!("{streams} x {ctx} positions, vision on, ");
++        let note = prepared.notes.iter().find(|s| s.contains(&expected)).ok_or("unexpected Nano layout")?;
++        println!("simulated host=128GiB available=120GiB min_segments=32 {note}");
++    }
++    println!("package={mode} plugin={} plan=verified payload_hashes={full}", plugin.display());
++    for ctx in [4096, 524288, 1048576] {
++        for exact in [false, true] {
++            for vision in [false, true] {
++                for overlay in [0, n::NATIVE_PREFILL_MX8_OVERLAY, n::NATIVE_PREFILL_BF16_OVERLAY, n::NATIVE_PREFILL_ALL_OVERLAY] {
++                    if exact && overlay != 0 { continue; }
++                    let bytes = n::resident_bytes_for_with_overlay(ctx, exact, vision, overlay)?;
++                    println!("reservation {ctx} {} {} {overlay} {bytes}", u8::from(exact), u8::from(vision));
++                }
++            }
++        }
++    }
++    Ok(())
++}
++
+ fn main() {
+     let args: Vec<String> = std::env::args().collect();
+     let prog = args.first().and_then(|s| s.rsplit('/').next()).filter(|s| !s.is_empty()).unwrap_or("crucible");
+@@ -26,6 +76,12 @@ fn main() {
+         crucible_server::rpc::serve(&args[2], &args[3]);
+     }
+     match args.get(1).map(String::as_str) {
++        Some("diet-check") if args.len() == 3 || (args.len() == 4 && args[3] == "--full") => {
++            if let Err(e) = diet_check(std::path::Path::new(&args[2]), args.len() == 4) {
++                eprintln!("{e}");
++                std::process::exit(1);
++            }
++        }
+         Some("serve") => {
+             crucible_server::cli::plugin_link::maybe_reexec_private_runtime();
+             crucible_server::listener::configure_server_allocator();
+diff --git a/rust/crucible-server/src/cli/native_backend.rs b/rust/crucible-server/src/cli/native_backend.rs
+index 367bc772a4ebda16da2e2ce2dcae57c011c0f7dd..d1937eb3fb9fb6795c53e5fca13192c92d2a87af 100644
+--- a/rust/crucible-server/src/cli/native_backend.rs
++++ b/rust/crucible-server/src/cli/native_backend.rs
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ //! Native engine backend factory for `crucible-server serve`: wires `sched::batch_backend::BatchedEngineBackend`
+ //! and `sched::serial::EngineBackend` into `cli::native::ServeBackend`.
+ use super::memory_fit::MemoryFit;
+@@ -235,6 +236,9 @@ pub fn build_native_backend_with_mode(
+     }
+     let ckpt_path = std::path::PathBuf::from(&opts.checkpoint);
+     let detected_family = super::family::detect_family(&ckpt_path);
++    if super::nemochonk::PACKAGE.is_some() && detected_family != super::family::FamilyId::NemoChonk {
++        return Err(Raised::native("ValueError", "Pinned NemoChonk package requires the Nano checkpoint."));
++    }
+     let plugin_env = std::env::var("CRUCIBLE_PLUGIN_DIR").ok();
+     let exe_path = std::env::current_exe().ok();
+     let repo_root = crate::version::root();
+@@ -248,6 +252,17 @@ pub fn build_native_backend_with_mode(
+     )
+     .map_err(map_sched_error)?
+     {
++        if detected_family == super::family::FamilyId::NemoChonk {
++            super::nemochonk::verify_plugin(&plugin_path)
++                .map_err(|reason| Raised::native("ValueError", &reason))?;
++            // Both CLI preparation and direct startup run admission. Read all
++            // payloads only once, after final plugin selection and before dlopen.
++            if super::nemochonk::PACKAGE.is_some() {
++                super::nemochonk::verify_plan()
++                    .and_then(|_| super::nemochonk::verify_payloads(&ckpt_path))
++                    .map_err(|reason| Raised::native("ValueError", &reason))?;
++            }
++        }
+         // M3a M2: point opts.executable at the resolved plugin .so so engine_id logs the actual loaded file.
+         opts.executable = plugin_path.to_string_lossy().into_owned();
+         let expected = if explicit && detected_family != super::family::FamilyId::NemoChonk {
+diff --git a/rust/crucible-server/src/cli/nemochonk.rs b/rust/crucible-server/src/cli/nemochonk.rs
+index 255d89884193c2358b25da5705bece0d52fc3e6a..1d35096de1b102f0c1e03dba61e647f9bb01eb17 100644
+--- a/rust/crucible-server/src/cli/nemochonk.rs
++++ b/rust/crucible-server/src/cli/nemochonk.rs
+@@ -1,6 +1,7 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ //! Nano Preview admission for uniform slots. The four header hashes bind the memory plan to all 60,861
+ //! tensor names, shapes, dtypes and offsets at revision 9cd610c3f4de49ebdaed5ca745acee74757713d6.
+-//! The hashes include the eight-byte length. No tensor data enters the server process here.
++//! The hashes include the eight-byte length. Packaged servers also stream and hash the payloads just before backend startup.
+ use super::family::FamilyId;
+ use super::options::{Args, VisionMode};
+ use super::uma_fit::{budget_for_family, reserve_mib_for_class, HostMemory, MemoryClass, UmaBudget};
+@@ -19,11 +20,17 @@ const MIB: u64 = 1 << 20;
+ // The payload totals 63,283,851,710 bytes. Without --vision, the plugin skips the vision tower and loads MTP.
+ // Exact mode (CRUCIBLE_EXACT=1) keeps uncompressed BF16 projections and 8-bit UE8M0 expert scales.
+ // Default mode packs trunk projections to Q4/Q5/Q6/Q8 (2,986,884,480 B), keeps remaining arenas
+-// (48,323,761,408 B), packs lossless 2-bit UE8M0 scales into 102 x 8 MiB slabs (855,638,016 B),
++// (48,323,761,408 B), packs lossless 2-bit UE8M0 scales into 3 x 256 + 3 x 16 MiB slabs (855,638,016 B),
+ // and adds filters (4,325,376 B), tiles (113,246,208 B), and the head screen (429,023,296 B).
+ // Vision (--vision) adds 3,339,231,232 bytes of BF16 tower weights plus kVisionWorkspaceBytes (528 MiB).
+-const TEXT_AND_MTP: u64 = 59_944_695_040;
+-const PACKED_TEXT_AND_MTP: u64 = 52_712_878_784;
++pub const PACKAGE: Option<&str> = option_env!("NEMO_PACKAGE");
++const PLUGIN_SHA: Option<&str> = option_env!("NEMO_PLUGIN_SHA");
++pub(crate) const MAP_SHA: &str = "0e8507ba24c2ad8f272222176360d36367558c23f9b1cfbc536b473c65d270df";
++const COMPACT: bool = matches!(PACKAGE, Some(s) if matches!(s.as_bytes(), b"compact384"));
++// The compressed exponent slabs are data dependent. Conservatively keep their full budget.
++const REMOVED_CODES: u64 = if COMPACT { 28 * (512 - 384) * 4096 * 768 } else { 0 };
++const TEXT_AND_MTP: u64 = 59_944_695_040 - REMOVED_CODES - REMOVED_CODES / 16;
++const PACKED_TEXT_AND_MTP: u64 = 52_712_878_784 - REMOVED_CODES;
+ // Mirrors trunk::NativePrefillReservation in engine/model/nemochonk/trunk_pack.h (1280 + 1408 = 2688 MiB).
+ pub const NATIVE_PREFILL_MX8_OVERLAY: u64 = 1280 * MIB;
+ pub const NATIVE_PREFILL_BF16_OVERLAY: u64 = 1408 * MIB;
+@@ -224,6 +231,53 @@ pub fn check_snapshot(root: &Path) -> Result<(), String> {
+     Ok(())
+ }
+ 
++fn verify_file(path: &Path, expected: &str, size: Option<u64>) -> Result<(), String> {
++    let invalid = || format!("NemoChonk integrity check failed: {}", path.display());
++    let file = std::fs::File::open(path).map_err(|_| invalid())?;
++    let meta = file.metadata().map_err(|_| invalid())?;
++    if !meta.is_file() || size.is_some_and(|n| meta.len() != n) { return Err(invalid()); }
++    let mut hash = Sha256::new();
++    let mut reader = std::io::BufReader::with_capacity(1024 * 1024, file);
++    let n = std::io::copy(&mut reader, &mut hash).map_err(|_| invalid())?;
++    if n != meta.len() || format!("{:x}", hash.finalize()) != expected { return Err(invalid()); }
++    Ok(())
++}
++
++pub fn verify_plugin(path: &Path) -> Result<(), String> {
++    match (PACKAGE, PLUGIN_SHA) {
++        (None, None) => Ok(()),
++        (Some("stock512" | "compact384" | "masked512"), Some(pin)) => verify_file(path, pin, None),
++        _ => Err("invalid NemoChonk package configuration".into()),
++    }
++}
++
++pub fn verify_plan() -> Result<(), String> {
++    let map = std::env::var_os("CRUCIBLE_NEMO_EXPERT_MAP");
++    match PACKAGE {
++        Some("compact384" | "masked512") => {
++            if std::env::var_os("CRUCIBLE_ROUTER_BIAS").is_some() {
++                return Err("Diet rejects router-bias sidecars".into());
++            }
++            let path = map.ok_or("Diet requires CRUCIBLE_NEMO_EXPERT_MAP")?;
++            verify_file(Path::new(&path), MAP_SHA, Some(40972))
++        }
++        Some("stock512") | None if map.is_none() => Ok(()),
++        _ => Err("unsupported NemoChonk build or unexpected expert map".into()),
++    }
++}
++
++pub fn verify_payloads(root: &Path) -> Result<(), String> {
++    // Include inactive experts and vision even in text-only mode.
++    let manifest = include_str!("../../../../tools/diet/checkpoint.sha256");
++    if manifest.lines().count() != 7 { return Err("incomplete Nano manifest".into()); }
++    for line in manifest.lines() {
++        let (pin, name) = line.split_once("  ").ok_or("invalid Nano manifest")?;
++        verify_file(&root.join(name), pin, None)?;
++    }
++    Ok(())
++}
++
++
+ /// The files that the engine reads from a full-k54 trunk directory. The engine checks their content.
+ pub const TRUNK_FILES: [&str; 2] = ["trunk.safetensors", "trunk.safetensors.index.json"];
+ 
+@@ -686,6 +740,7 @@ fn preflight_with_trunk_env(
+         host, ctx, resume, reserve_mib: reserve, cache_mib: cache, min_segments, dflash, native_overlay,
+     };
+     let (streams, device, vision, vision_degraded) = fit.select(explicit_streams, mode)?;
++    verify_plan()?;
+     check_snapshot(root)?;
+     Ok(Layout { ctx, streams, reserve, device, vision, vision_degraded })
+ }
+@@ -1240,3 +1295,35 @@ mod tests {
+         assert!(err_cli.contains("UMA memory fit refused"), "expected CLI --trunk to override env opt-out, got: {err_cli}");
+     }
+ }
++
++
++#[cfg(test)]
++mod diet_regression {
++    use super::*;
++    #[test]
++    fn expert_map_survives_engine_filter() {
++        use crate::sched::backend::{engine_environment, Environ};
++        let key = "CRUCIBLE_NEMO_EXPERT_MAP";
++        let mut input = Environ::new();
++        input.insert(key.into(), "/private/map.json".into());
++        input.insert("CRUCIBLE_UNUSED_DIET_FLAG".into(), "discard".into());
++        let (kept, removed) = engine_environment(&input, None);
++        assert_eq!(kept.get(key), input.get(key));
++        assert_eq!(removed, vec!["CRUCIBLE_UNUSED_DIET_FLAG"]);
++    }
++
++    #[test]
++    fn changed_or_truncated_files_are_rejected() {
++        let root = std::env::temp_dir().join(format!("diet-digest-{}",std::process::id()));
++        std::fs::create_dir(&root).unwrap();
++        let path = root.join("fixture");
++        std::fs::write(&path, b"abc").unwrap();
++        let digest = format!("{:x}", Sha256::digest(b"abc"));
++        assert!(verify_file(&path, &digest, Some(3)).is_ok());
++        assert!(verify_file(&path, &digest, Some(4)).is_err());
++        std::fs::write(&path, b"abd").unwrap();
++        assert!(verify_file(&path, &digest, Some(3)).is_err());
++        std::fs::remove_file(path).unwrap();
++        std::fs::remove_dir(root).unwrap();
++    }
++}
+diff --git a/rust/crucible-server/src/cli/run/launch.rs b/rust/crucible-server/src/cli/run/launch.rs
+index 93a1e9aa38b563783152400cc2c1ce4769b19547..1b1ebb19389581094b2187aaa3316ca18e48f870 100644
+--- a/rust/crucible-server/src/cli/run/launch.rs
++++ b/rust/crucible-server/src/cli/run/launch.rs
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ //! Engine startup, backend/service wiring, startup banner logging, and shutdown cleanup for `cli::run`.
+ use super::{build_label, listen_url, obj, startup_line, Held, Main, Plan, EXIT_ENGINE_STOPPED};
+ use crate::cli::api_key;
+@@ -315,7 +316,13 @@ pub(super) fn serve<S: Startup>(
+     }
+     let service = build_service(m.s, p, &backend, &tokenizer, defaults, &vision, &capture, &api_gate)?;
+     let load_seconds = load_start.elapsed().as_secs_f64();
+-    let runtime_flags = p.identity_flags(vision.is_some(), capture.is_some(), api_gate.is_some(), |k| m.s.env(k));
++    let mut runtime_flags = p.identity_flags(vision.is_some(), capture.is_some(), api_gate.is_some(), |k| m.s.env(k));
++    if let (Some(mode), Value::Dict(flags)) = (super::super::nemochonk::PACKAGE, &mut runtime_flags) {
++        flags.insert("nemochonk_package".to_string(), Value::str(mode));
++        if mode != "stock512" {
++            flags.insert("nemochonk_expert_map_file_sha256".to_string(), Value::str(super::super::nemochonk::MAP_SHA));
++        }
++    }
+     m.s.set_identity(&service, &p.checkpoint, load_seconds, runtime_flags)?;
+     let handler = m.s.handler_for(&service)?;
+     let server = m.s.bind_server(p.host, p.port, &handler)?;
+diff --git a/rust/crucible-server/src/sched/backend.rs b/rust/crucible-server/src/sched/backend.rs
+index f3a1151aa5b31fa6d6f9b9e40c6fc02b3b2a33b7..afbf43875cba1701b74ae210d868ec7a904ee820 100644
+--- a/rust/crucible-server/src/sched/backend.rs
++++ b/rust/crucible-server/src/sched/backend.rs
+@@ -1,3 +1,4 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ //! server/backend.py: the parts of EngineBackend that both workers share: the engine environment and command line,
+ //! the ready event, the job payload of submit, the client event delivery, the turn stamps, the engine reads and
+ //! close(). The batch worker (batch.rs) and the serial worker (serial.rs) build on these.
+@@ -62,7 +63,7 @@ pub const RUNTIME_MEMORY_DEFAULTS_ENV: [(&str, &str); 3] = [
+ pub const OUTPUT_TIMED_OUT: &str = "The output consumer timed out. Retry the request.";
+ 
+ /// server/backend.py: ENGINE_KEEP_SWITCHES (RA-15: the only CRUCIBLE_* engine switches that serve passes on)
+-pub const ENGINE_KEEP_SWITCHES: [&str; 57] = [
++pub const ENGINE_KEEP_SWITCHES: [&str; 58] = [
+     "CRUCIBLE_ABLATE",
+     "CRUCIBLE_ABLATE_MODE",
+     "CRUCIBLE_COMPACT_STATE",
+@@ -86,6 +87,7 @@ pub const ENGINE_KEEP_SWITCHES: [&str; 57] = [
+     "CRUCIBLE_MOE_B128",
+     "CRUCIBLE_MOE_TOP_K",
+     "CRUCIBLE_MTP_SIDECAR",
++    "CRUCIBLE_NEMO_EXPERT_MAP",
+     "CRUCIBLE_NEMO_REUSE_REPLY",
+     "CRUCIBLE_NEMO_TRUNK",
+     "CRUCIBLE_PACKED_ROWS",
+diff --git a/rust/crucible-server/tests/diet_admission.rs b/rust/crucible-server/tests/diet_admission.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..77efb6b1abae80b9af6bb232415d9126ea8729a2
+--- /dev/null
++++ b/rust/crucible-server/tests/diet_admission.rs
+@@ -0,0 +1,33 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++//! Set NANO_CHECKPOINT and the compact build environment. No hardware calls or inference.
++use crucible_server::cli::{nemochonk, zero_config::prepare_serve_with};
++
++#[test]
++#[ignore = "requires pinned compact384 build, local checkpoint and mapping"]
++fn full_pool_ceiling_and_reduced_pool() {
++    assert_eq!(nemochonk::PACKAGE, Some("compact384"));
++    // Reference GTT + VRAM, even if none were in use. Do not grant additional
++    // reclaimable host cache on top of this hard ceiling.
++    let mut host = nemochonk::host_from_meminfo("MemTotal: 64945772 kB\nMemAvailable: 64945772 kB\n").unwrap();
++    host.hard_cap_kb = Some((62_277_025_792 + 536_870_912) / 1024);
++    for (n, ctx) in [(4,524288),(2,1048576)] {
++        for floor in [32,16] {
++            let argv = vec![
++                "crucible".into(), std::env::var("NANO_CHECKPOINT").expect("set NANO_CHECKPOINT"),
++                "--offline".into(), "--no-update-check".into(), "--vision".into(),
++                format!("--ctx={ctx}"), format!("--streams={n}"), format!("--kv-min-segments={floor}"),
++                "--conversation-cache-mib=512".into(), "--memory-reserve-gib=2".into(),
++            ];
++            let result = prepare_serve_with(&argv, None, &host, &Default::default(), &Default::default());
++            if floor == 32 {
++                let reason = result.unwrap_err();
++                assert!(reason.contains("UMA memory fit refused"), "{reason}");
++                println!("simulated floor={floor} refusal {reason}");
++            } else {
++                let notes = result.unwrap().notes.join(" ");
++                assert!(notes.contains(&format!("{n} x {ctx} positions, vision on")), "{notes}");
++                println!("simulated floor={floor} admitted {notes}");
++            }
++        }
++    }
++}
+diff --git a/tools/batch_gate_report.py b/tools/batch_gate_report.py
+index 45295ce5e005bf4d8781471c26fdaa07df9aa29e..5b21a91e3fe58ec0cf1a46a3036cfdaeea1ff17c 100644
+--- a/tools/batch_gate_report.py
++++ b/tools/batch_gate_report.py
+@@ -1,3 +1,4 @@
++# Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ """Fail-closed batch supplement. The shared gate runner invokes this after primary gates."""
+ import hashlib
+ import json
+@@ -40,7 +41,7 @@ RUNTIME_KNOBS = (
+     "CRUCIBLE_HC_WMMA", "CRUCIBLE_HC_MIX_HI", "CRUCIBLE_PLE_BF16", "CRUCIBLE_PLE_FETCH", "CRUCIBLE_PLE_HOST",
+ 
+     "CRUCIBLE_PF_PRUNE", "CRUCIBLE_PLE_TRACE",
+-    "CRUCIBLE_MTP_SIDECAR", "CRUCIBLE_NEMO_REUSE_REPLY", "CRUCIBLE_NEMO_TRUNK",
++    "CRUCIBLE_MTP_SIDECAR", "CRUCIBLE_NEMO_EXPERT_MAP", "CRUCIBLE_NEMO_REUSE_REPLY", "CRUCIBLE_NEMO_TRUNK",
+     "CRUCIBLE_EXACT", "CRUCIBLE_EXACT_RESUME", "CRUCIBLE_TWIN", "CRUCIBLE_UMA_OVERLAP",
+     "CRUCIBLE_PACKED_ROWS",
+     "CRUCIBLE_ROPE_MODE",
+@@ -64,6 +65,8 @@ def ple_bf16_public(value):
+ def runtime_environment(env):
+     # The sidecar path names the user's home; mtp_sidecar_record publishes its sha256 and size instead.
+     out = {name: env.get(name) for name in RUNTIME_KNOBS}
++    if out.get("CRUCIBLE_NEMO_EXPERT_MAP"):
++        out["CRUCIBLE_NEMO_EXPERT_MAP"] = "set"
+     if out.get("CRUCIBLE_NEMO_TRUNK"):
+         out["CRUCIBLE_NEMO_TRUNK"] = "set"
+     if out.get("CRUCIBLE_ROUTER_BIAS"):
+diff --git a/tools/diet/checkpoint.sha256 b/tools/diet/checkpoint.sha256
+new file mode 100644
+index 0000000000000000000000000000000000000000..36d615a97589f2835f5f79ef1b590c5c17aa31b0
+--- /dev/null
++++ b/tools/diet/checkpoint.sha256
+@@ -0,0 +1,7 @@
++f7a6ffbcbe96242076b318ede8d13e9e38564722a32408d8518a8120ba25ba3e  consolidated-00001-of-00004.safetensors
++6b7d762f3d42c0814af95b8072eeb80cf6fdf84bce5a11872cc76d8d7b5f156e  consolidated-00002-of-00004.safetensors
++c223213ae9037270e62d21d140c9df7dea0811c7f7cd5586b2cb1eeb59e3e1c5  consolidated-00003-of-00004.safetensors
++259048d286b6ba23b26c9664336be73976a7d9f296ac975420152c9a26b5bf54  consolidated-00004-of-00004.safetensors
++9e0350894488e0523c593261ce9a952fb89ef2c8b086ad75cba7943c848bd36c  consolidated.safetensors.index.json
++71eac6d54e6636845b090254b840e7950992e0be5ff4a0fe0ef5e8fa03b4a297  params.json
++27aeaa4a09f008272de4fb4636d39e11822ac0fe6b6c7431344a191d8f1bb70c  tekken.json
+diff --git a/tools/diet/host-tests.sh b/tools/diet/host-tests.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..374f3946017c2b5871d5389d782fd8001d19d2c3
+--- /dev/null
++++ b/tools/diet/host-tests.sh
+@@ -0,0 +1,45 @@
++#!/bin/bash
++# Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++set -euo pipefail
++umask 077
++cd "$(dirname "$0")/../.."
++work=$(pwd)
++root=$(realpath "$1")
++map=$(realpath "$2")
++out=$(mktemp -d "$work/checks.XXXXXXXX")
++mkdir -p "$out"
++unset CRUCIBLE_ROUTER_BIAS CRUCIBLE_NEMO_EXPERT_MAP CRUCIBLE_NEMO_TRUNK
++python3 -IB - "$map" "$root" > "$out/ids.txt" <<'PYIDS'
++import sys, json, hashlib, re
++data=json.load(open(sys.argv[1]))
++idx=json.load(open(sys.argv[2]+'/consolidated.safetensors.index.json'))['weight_map']
++layers=sorted(int(m[1]) for name in idx if (m:=re.fullmatch(r'layers\.(\d+)\.gate\.weight', name)))
++mapping=data['mapping']
++digest=hashlib.sha256(json.dumps(mapping,separators=(',',':')).encode()).hexdigest()
++assert digest==data['meta']['payload_sha256']=='b175fd85f7451f5e9add4ee3241612ad7aa4ac24acf7f5b6464fc757ca88ba15'
++assert len(mapping)==len(layers)==28
++for layer,b in zip(layers,sorted(mapping,key=int)):
++    ids=mapping[b]
++    assert len(ids)==384 and sorted(set(ids))==ids and min(ids)>=0 and max(ids)<512
++    print(layer,*ids)
++print(-1,*range(512))
++PYIDS
++g++ -std=c++20 -O1 -I. -Iengine -DNEMOCHONK_PREFILL_16K=1 tests/nemochonk/test_loader.cc -o "$out/upstream-loader"
++"$out/upstream-loader"
++for mode in compact384 masked512 stock512; do
++  echo "Host tests: $mode"
++  case "$mode" in
++    compact384) def=-DCRUCIBLE_NEMO_MAIN_EXPERTS=384 ;;
++    masked512) def=-DCRUCIBLE_NEMO_MASKED_REFERENCE=1 ;;
++    stock512) def=-DCRUCIBLE_NEMO_MAIN_EXPERTS=512 ;;
++  esac
++  g++ -std=c++20 -O2 -I. -Iengine -DNEMOCHONK_PREFILL_16K=1 "$def" engine/model/nemochonk/k384_host_test.cc -o "$out/$mode"
++  if [[ $mode == stock512 ]]; then
++    unset CRUCIBLE_NEMO_EXPERT_MAP
++  else
++    export CRUCIBLE_NEMO_EXPERT_MAP="$map"
++  fi
++  "$out/$mode" "$root" "$out/ids.txt" | tee "$out/$mode.txt"
++done
++test "$(grep -h '^spill ' "$out/"*512.txt "$out/compact384.txt" | sort -u | wc -l)" = 3
++echo "Host checks passed"
+diff --git a/tools/diet/scale_test.cc b/tools/diet/scale_test.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..2944c15d639b51095965dd078b28b894657651e4
+--- /dev/null
++++ b/tools/diet/scale_test.cc
+@@ -0,0 +1,64 @@
++// Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++// CPU coverage of the real scale codec and checkpoint traversal.
++#include "model/nemochonk/weights.h"
++#include "model/nemochonk/kernels/expert_scales.h"
++#include "model/nemochonk/kernels/w2_layout.h"
++#include <iostream>
++using namespace crucible::nemochonk;
++namespace scales = kernels::expert_scales;
++
++struct Slabs {
++  size_t total=0, left=0, data=0;
++  unsigned count=0, matrices=0;
++  void Add(size_t bytes) {
++    if (Aligned(bytes)>left) {
++      left=(count++<3 ? 256ULL : 16ULL)<<20;
++      total+=left;
++    }
++    Require(Aligned(bytes)<=left,"bad slab");
++    left-=Aligned(bytes);
++    data+=bytes;
++    ++matrices;
++  }
++  void Report(const char* mode) const {
++    std::cout<<mode<<" matrices="<<matrices<<" packed_bytes="<<data
++             <<" slabs="<<count<<" slab_bytes="<<total<<std::endl;
++  }
++};
++template<bool Down> size_t Check(std::span<const uint8_t> raw) {
++  auto words=scales::Pack<Down>(raw);
++  for (unsigned i=0;i<raw.size()/4;++i) {
++    uint32_t expected;
++    std::memcpy(&expected,raw.data()+4*i,4);
++    Require(scales::UnpackScaleQuad<Down>(words.data(),i)==expected,"UE8M0 round trip");
++  }
++  return words.size()*4;
++}
++int main(int argc, char** argv) try {
++  static_assert(kCompact);
++  Require(argc==2,"missing root");
++  const std::string root=argv[1];
++  auto plan=LoadExpertPlan();
++  auto full=Schema(true), compact=full;
++  plan.Apply(compact);
++  auto index=ParseIndex(ReadText(root+"/consolidated.safetensors.index.json"),full);
++  ValidateShards(root,full,index);
++  for(auto& [name,t]:full) t.resident=name.ends_with(".weight_scale");
++  Slabs all, kept;
++  unsigned draft=0;
++  Stream(root,full,index,[&](const std::string& name,uint64_t offset,const uint8_t* src,size_t size) {
++    Require(!offset && size==scales::kScalesPerMatrix,"scale slice");
++    std::span<const uint8_t> raw(src,size);
++    auto bytes=name.ends_with(".w2.weight_scale") ? Check<true>(kernels::w2::OrderScales(raw)) : Check<false>(raw);
++    all.Add(bytes);
++    if (compact.at(name).resident) {
++      kept.Add(bytes);
++      if (name.starts_with("mtp_layers.")) ++draft;
++    }
++  },kStage,&plan);
++  all.Report("original512"); kept.Report("compact384");
++  Require(all.matrices==29696 && kept.matrices==22528 && draft==1024,"wrong scale coverage");
++  Require(kept.total<=all.total && all.total<=855638016,"scale admission budget exceeded");
++  std::cout<<"scale_mtp="<<draft<<" extra_uncredited_bytes="<<all.total-kept.total<<std::endl;
++  return 0;
++} catch(const std::exception& e) { std::cerr<<e.what()<<std::endl;return 1; }
+diff --git a/tools/diet/wiring.py b/tools/diet/wiring.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..31830da7dfe7d50b8cbfab023dc3e7b776eb5f89
+--- /dev/null
++++ b/tools/diet/wiring.py
+@@ -0,0 +1,32 @@
++# Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
++"""Structural regression guards for paths that need HIP for execution."""
++from pathlib import Path
++import re
++
++repo=Path(__file__).resolve().parents[2]
++nemo=repo/'engine/model/nemochonk'
++rust=repo/'rust/crucible-server/src'
++def body(path):
++    text=path.read_text()
++    return re.sub(r'\s+', '', re.sub(r'//.*','',text))
++weights=body(nemo/'weights.h')
++assert weights.count('plan_.Read(')==3
++assert weights.count('Filefile(')==3
++assert 'file.Read(' not in weights
++for name,end in [('PackG64','PackNativePrefill'),('PackNativePrefill','PackProjections'),('PackProjections','StackFilters')]:
++    method=weights.split('void'+name+'(',1)[1].split('void'+end+'(',1)[0]
++    assert method.count('plan_.Read(file,name,offsets.at(name),')==1,name
++    assert method.count('Filefile(')==1,name
++    assert 'read(name,' in method,name
++assert '},kStage,&plan_);' in weights
++assert 'autopointers=plan_.Tables(' in weights
++assert 'group<kMoe?kMainExperts:kDraftExperts' in weights
++assert weights.index('plan_.Apply(schema);')<weights.index('ValidateShards(root,schema,index);')<weights.index('PackG64(root,')
++stripe=body(nemo/'kernels/decode.h').split('voidStripeW2(',1)[1]
++assert stripe.index('if(PadSlot(group,id))return;') < stripe.index('planes[')
++assert 'returnkey+ExpertIdentity();' in body(nemo/'trunk_pack.h')
++assert 'returnFormatSpillIdentityKey({' in body(nemo/'forward.h')
++backend=body(rust/'cli/native_backend.rs')
++assert backend.index('verify_plugin(&plugin_path)') < backend.index('verify_payloads(&ckpt_path)') < backend.index('PluginServeLineLink::start(')
++assert 'cannothonor--kv-min-segments' in body(repo/'engine/ffi/nemochonk_backend.h')
++print('Static checks passed for HIP pack readers, stream, tables, W2 guards, spill, admission and startup order.')
+diff --git a/tools/gates.py b/tools/gates.py
+index cc64c38c68c92c946b91d93fe2039e914157f63e..18386a46832c998ccd7511bb317deba200738be2 100644
+--- a/tools/gates.py
++++ b/tools/gates.py
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python3
++# Modified by Audit8Mind in 2026 for the experimental Nano K384 build.
+ """Run all shared gates with new artifacts. Never accept a summary as evidence."""
+ import argparse
+ import copy
+@@ -74,7 +75,7 @@ RUNTIME_KNOBS = (
+     'CRUCIBLE_HC_WMMA','CRUCIBLE_HC_MIX_HI',
+     'CRUCIBLE_ABLATE','CRUCIBLE_ABLATE_ANY_CHECKPOINT','CRUCIBLE_ABLATE_MODE','CRUCIBLE_LOOP_ADAPTER','CRUCIBLE_PLE_BF16','CRUCIBLE_PLE_FETCH','CRUCIBLE_PLE_HOST','CRUCIBLE_PF_PRUNE','CRUCIBLE_PLE_TRACE',
+ 
+-    'CRUCIBLE_MTP_SIDECAR','CRUCIBLE_NEMO_REUSE_REPLY','CRUCIBLE_NEMO_TRUNK',
++    'CRUCIBLE_MTP_SIDECAR','CRUCIBLE_NEMO_EXPERT_MAP','CRUCIBLE_NEMO_REUSE_REPLY','CRUCIBLE_NEMO_TRUNK',
+     'CRUCIBLE_EXACT','CRUCIBLE_EXACT_RESUME','CRUCIBLE_TWIN','CRUCIBLE_UMA_OVERLAP',
+     'CRUCIBLE_PACKED_ROWS',
+     'CRUCIBLE_ROPE_MODE',
+@@ -92,7 +93,7 @@ NUMERICS_SWITCHES = (
+ )
+ 
+ # Cache keys keep the sidecar and BF16 table paths hashed: they name the user's home.
+-CACHE_PUBLIC_KNOBS = tuple(name for name in RUNTIME_KNOBS if name not in ('CRUCIBLE_MTP_SIDECAR', 'CRUCIBLE_NEMO_TRUNK', 'CRUCIBLE_PLE_BF16', 'CRUCIBLE_ROUTER_BIAS'))
++CACHE_PUBLIC_KNOBS = tuple(name for name in RUNTIME_KNOBS if name not in ('CRUCIBLE_MTP_SIDECAR', 'CRUCIBLE_NEMO_EXPERT_MAP', 'CRUCIBLE_NEMO_TRUNK', 'CRUCIBLE_PLE_BF16', 'CRUCIBLE_ROUTER_BIAS'))
+ 
+ 
+ def ple_bf16_public(value):
+@@ -109,6 +110,8 @@ def ple_bf16_public(value):
+ def runtime_environment(env):
+     # The sidecar path names the user's home; mtp_sidecar_record publishes its sha256 and size instead.
+     out = {name: env.get(name) for name in RUNTIME_KNOBS}
++    if out.get("CRUCIBLE_NEMO_EXPERT_MAP"):
++        out["CRUCIBLE_NEMO_EXPERT_MAP"] = "set"
+     if out.get('CRUCIBLE_NEMO_TRUNK'):
+         out['CRUCIBLE_NEMO_TRUNK'] = 'set'
+     if out.get('CRUCIBLE_ROUTER_BIAS'):

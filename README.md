@@ -8,7 +8,39 @@ speculative decoding and real-world coding agent workloads.
 
 ## Getting started
 
-[Host setup](system.md) · [Crucible Nano](profiles/nano-crucible-062.md) · [Diet K384 on llama.cpp Vulkan](profiles/nano-diet-vulkan.md)
+[Host setup](system.md) · [Crucible Nano](profiles/nano-crucible-062.md) ·
+[Native K384 on Crucible](profiles/nano-native-k384.md) ·
+[Diet K384 on llama.cpp Vulkan](profiles/nano-diet-vulkan.md)
+
+## Three streams and a fresh 64K prompt · 29 December 2026
+
+What happens to three running clients when a fourth sends 65,536 fresh
+tokens? All three kept receiving output in both synthetic HTTP runs.
+
+| Three streams, combined tok/s | Before | During prefill | After |
+| --- | ---: | ---: | ---: |
+| Original build | 153.49 | 34.10 | 155.09 |
+| [Clean build](benchmarks/nano-native/README.md#clean-build-check--29-december-2026) | 147.74 | 35.47 | 148.99 |
+
+**Verified from a clean checkout on the same machine.** The patched
+server passed the GPU smoke test. The HTTP client completed **8/8**
+requests with 14,372 output tokens. The fourth client waited **34.53 s**
+for its first token on the fresh lookup.
+
+In the original run, that wait was **34.81 s**. APU power
+averaged 120.02 W during that wait. The longest delivery gap overlapping
+it was 378 ms. A separate test near the KV ceiling saw a **51.34 s** pause.
+
+[Experimental native K384 build](engines/crucible/native-k384/README.md) ·
+[Four-stream setup](profiles/nano-native-k384.md) ·
+[Workload and offline replay](benchmarks/nano-native/README.md) ·
+[Validation and limits](verification.md#native-k384--29-december-2026) ·
+[Memory pressure and power](benchmarks/nano-native/limits.md)
+
+This experiment patches Crucible 0.62.0 and runs Nano's original MXFP4
+weights with the Diet expert selection. Four 512K limits shared 1,048,576
+initial KV positions. The Vulkan results below use the GGUF directly.
+Quality relative to the unpruned model remains untested.
 
 ## Independent engine investigations
 
