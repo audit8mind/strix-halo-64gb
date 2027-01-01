@@ -22,6 +22,9 @@ __pycache__/
 *.bf16
 *.csv
 # Reviewed benchmark counters
+!/benchmarks/gufo-nano/agent.csv
+!/benchmarks/gufo-nano/ranking.csv
+!/benchmarks/gufo-nano/slots.csv
 !/benchmarks/gecko/gecko.csv
 !/benchmarks/gecko/llama.csv
 !/benchmarks/nano-crucible-pool.csv

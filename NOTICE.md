@@ -21,6 +21,14 @@
   Check the terms for your use case before serving or sharing derivatives.
 
 - [Gufo](https://github.com/gufo-org/gufo) · [MIT notice](engines/nano/LICENSE.gufo).
+  The [Nano ranking backport](engines/gufo-nano/nano-rank.patch) adapts
+  [Gufo 0.46.0](https://github.com/gufo-org/gufo/blob/bfb658d4fc406042e2bac270613df935a41678f9/src/models/nemochonk_nano/nemochonk_engine.cpp#L1663-L1665)
+  to [Gufo PR #2584](https://github.com/gufo-org/gufo/pull/2584),
+  Copyright (c) 2026 gufo contributors. The build reads the
+  [ranking table](https://github.com/gufo-org/gufo/blob/bfb658d4fc406042e2bac270613df935a41678f9/src/models/nemochonk_nano/expert_rank.inc)
+  from upstream. Retain the Gufo notices and third-party licences.
+  [Unsloth's Nano quantization, drafter and projector](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/25d0e9572ce7fec24a70273d1b1e745f5f052290)
+  remain subject to their respective terms. No weights are distributed.
 - [NemoChonk extension](https://github.com/lucasmcoleman/nemochonk-gufo-extension) ·
   [MIT notice](engines/nano/LICENSE.extension). The tool syntax patch ships in that archive.
   Keep the notices in its third_party directory, including inkling2.

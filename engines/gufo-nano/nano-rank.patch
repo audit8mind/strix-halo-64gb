@@ -1,0 +1,25 @@
+--- a/src/models/nemochonk_nano/nemochonk_engine.cpp
++++ b/src/models/nemochonk_nano/nemochonk_engine.cpp
+@@ -1252,6 +1252,11 @@
+   return s;
+ }
+ 
++constexpr std::uint16_t kExpertRank[] = {
++#include "src/models/nemochonk_nano/expert_rank.inc"
++};
++static_assert(std::size(kExpertRank) == 28 * Config::kExperts);
++
+ void Engine::CreateExpertStore(const std::vector<BlockWeights>& blocks,
+                                std::uint64_t cache_bytes) {
+   // The model's absolute offset space: its files back to back.
+@@ -1296,7 +1301,9 @@
+   }
+   expert_stream::Policy policy;
+   policy.cache_limit_bytes = cache_bytes;
+-  policy.ranking_source = "no ranking (interleaved)";
++  policy.ranking = expert_stream::RankingFromOrder(
++      kExpertRank, std::size(kExpertRank), Config::kExperts);
++  policy.ranking_source = "built-in ranking";
+   policy.log_tag = "nemochonk";
+   // Serving's shared prompt passes; passes of more rows, up to
+   // kNarrowPassRows, count as wide.

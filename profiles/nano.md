@@ -102,8 +102,11 @@ checkpoint exceeded the RAM budget. The review did not test restart recovery.
 
 ## Native GGUF
 
+1 January 2027 · The same model files now run on
+[Gufo 0.46.0](nano-gufo.md) and an [experimental Elastic build](nano-elastic.md).
+
 22 December 2026 · Source selection only. The [Gufo 0.44.0](https://github.com/gufo-org/gufo/tree/6162ae2b8e6a1368fa421eddf60ecca300c2869d)
 model lock selects [two UD-Q4_K_XL shards](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/25d0e9572ce7fec24a70273d1b1e745f5f052290),
-a Q8_0 MTP sidecar and a BF16 projector. No verified load or inference result
-is available for this selection. [Unbound IQ2_M](unbound.md) has its own
+a Q8_0 MTP sidecar and a BF16 projector. The December check
+stopped at file selection. [Unbound IQ2_M](unbound.md) has its own
 tensor types and compatibility check.

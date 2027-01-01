@@ -1,5 +1,15 @@
 {
   "scope": "Observed inputs. Tree hashes use scripts/tree_hash.py.",
+  "nano_gufo_20270101": {
+    "model": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290",
+    "gufo_release": "bfb658d4fc406042e2bac270613df935a41678f9",
+    "elastic": "69d7497d65e043cf9f23175f1f5937af9e0a39a6",
+    "parent": "87d79697e667b7783520784f3e32f9442ea1b1e5",
+    "patch_sha256": "86c8c4f54d318d74979b72dfc18c6069cb751044b06fb61a18301a5536657292",
+    "table_sha256": "f015fbecc98ca5b8249f5e30035a44cfef162cba69d257823570df5c4cb8e6fc",
+    "ranked_engine_sha256": "b1ad9b86368c1967d45b30d923a6ad720ea58ab291238bd23f6a54b8117f7fbc"
+  },
   "nano_20261228_29": {
     "crucible": {
       "repository": "https://github.com/jaedync/crucible-strix-halo",

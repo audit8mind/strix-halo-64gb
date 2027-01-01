@@ -151,6 +151,8 @@ class Profiles(unittest.TestCase):
 
     def test_relative_links(self):
         for path in ROOT.rglob("*.md"):
+            if path.is_relative_to(ROOT / ".local"):
+                continue
             for target in re.findall(r"\]\(([^)]+)\)", path.read_text(encoding="utf-8")):
                 if not target.startswith("https://"):
                     self.assertTrue((path.parent / target.split("#")[0]).exists(), (path, target))

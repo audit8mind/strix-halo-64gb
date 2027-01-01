@@ -8,9 +8,44 @@ speculative decoding and real-world coding agent workloads.
 
 ## Getting started
 
-[Host setup](system.md) · [Crucible Nano](profiles/nano-crucible-062.md) ·
+[Host setup](system.md) · [Gufo Standard](profiles/nano-gufo.md) ·
+[Gufo Elastic](profiles/nano-elastic.md) · [Crucible Nano](profiles/nano-crucible-062.md) ·
 [Native K384 on Crucible](profiles/nano-native-k384.md) ·
 [Diet K384 on llama.cpp Vulkan](profiles/nano-diet-vulkan.md)
+
+## Real-world agent workload — 2 hours 44 minutes
+
+Starting from an existing scene, NemoChonk Nano 95B-A7B produced a
+**22-second Blender animation** without further user input. The agent
+designed a new character, wrote scripts, rendered the film, delegated
+reviews and added a stereo soundtrack. [Gufo Elastic](profiles/nano-elastic.md)
+served the main agent and all eight review jobs on a single 64 GB Strix Halo.
+
+The main agent made **403 model requests and 565 tool calls**, generating
+273,330 tokens without context compaction. The last request had the
+largest prompt at **593,663 tokens**. The response added 1,454 tokens,
+bringing the final context to **595,117 tokens**.
+
+Gufo declined 437 checkpoint captures across the service during the run.
+**All 402 main-agent follow-ups still reused the full live prefix.**
+Recovery after eviction or restart remains unverified.
+
+[Agent measurements, delegation and limits](benchmarks/gufo-nano/agent.md)
+
+## Nano with all 512 experts per routed layer · 1 January 2027
+
+For a main agent and a reviewer, start with **[Gufo Standard](profiles/nano-gufo.md)**.
+Two 512K slots left 31.43 GiB for streamed experts. We measured 58.61 tok/s
+solo and 96.85 tok/s combined while two short requests decoded together.
+
+**[Gufo Elastic](profiles/nano-elastic.md)** uses an experimental scheduler
+and a ranking backport. Four logical sessions share one 768K state budget.
+The final request in the Blender run processed just 51 fresh tokens.
+The first token arrived after 1.22 s.
+
+[Clean build and GPU checks](verification.md#gufo-clean-build) ·
+[Slot and cache tests](benchmarks/gufo-nano/README.md) ·
+[What happens when history changes](benchmarks/gufo-nano/README.md#changing-an-earlier-message)
 
 ## Three streams and a fresh 64K prompt · 29 December 2026
 
@@ -128,6 +163,8 @@ come from separate experiments. Observed input counts prompt tokens before gener
 
 | Profile and version | Configured | Observed input | Vision, tools and limits |
 | --- | --- | ---: | --- |
+| [Nano GGUF · Standard](profiles/nano-gufo.md) · Gufo 0.46.0 | 2 × 512K | 507,590 | 256 MiB HTTP limit. Two full sessions untested. |
+| [Nano GGUF · Elastic](profiles/nano-elastic.md) · PR #2584 + ranking | 4 sharing 768K | 593,663 | Peak batch width three in Pi. Four on short synthetic prompts. |
 | [Nano safetensors](profiles/nano.md) · Gufo `4b866ba` | 192K MTP-2 / 256K off | 189,165 / 239,185 | Text and tools. One slot. |
 | [Nano W2 trial](benchmarks/nano-256k.md) · extra patches | 256K MTP-2 | 260,953 | Text replay. SSD restart needs a second change. |
 | [Nano EXL3 3.16 bpw](profiles/nano-exl3.md) · Gufo 0.44.0, extension 0.1.2 | 32K MTP | 12,162 | Vision and tools passed short checks. Blind review missed the defect. |
@@ -136,8 +173,6 @@ come from separate experiments. Observed input counts prompt tokens before gener
 | [Glimmer INT4](benchmarks/glimmer-versions.md) · extension 0.1.1 | 4 × 512K DFlash-2 | 3,424 | Vision and tools checked. Four full contexts untested. |
 | [Glimmer with Swift](benchmarks/glimmer-versions.md#two-resident-models) · extension 0.2.0 | 1 × 128K DFlash-2 | 12,074 | Glimmer used text and tools. Swift handled vision. |
 | [Swift operating reference](benchmarks/swift-solo.md) · Gufo 0.44.0 | 3 slots sharing 512K | 13,190 | Vision and tools. Three busy slots on short inputs only. |
-
-[Native Nano GGUF on Gufo](profiles/nano.md#native-gguf) has a pinned file selection only.
 
 **[Unbound IQ2_M](profiles/unbound.md)** · Separate variant. Its GGUF tensor types
 conflict with Gufo 0.44.0's native Nano loader. Header check only.

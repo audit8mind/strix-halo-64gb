@@ -1,5 +1,57 @@
 # Verification
 
+## Gufo Nano · 1 January 2027
+
+[Standard](profiles/nano-gufo.md) used the upstream Linux archive. We
+recomputed the slot comparison from archived counters and checked the
+two-slot launch after the HTTP limit change. The shorter controlled
+workloads and the long prompts come from separate runs.
+
+[Elastic](profiles/nano-elastic.md) used PR #2584 with the 0.46.0 Nano
+ranking. Reapplying the patch and supplying the pinned table reproduced
+both changed files byte for byte. The table contained all 14,336 indices
+exactly once. The clean build used the original SDK.
+
+We verified [synthetic request](benchmarks/gufo-nano/workload.py) hashes
+against the original clients and matched [Pi calls](benchmarks/gufo-nano/agent.md)
+against the server counters. Public tests check inputs and aggregates
+offline. No private session is required or included. No comparison here
+establishes quality relative to K384 or a speedup over Crucible.
+
+### Gufo clean build
+
+We fetched both pinned Gufo commits into an empty repository and applied
+the [public patch](engines/gufo-nano/nano-rank.patch) and ranking table.
+CMake and Ninja built only the Nano model extension and its host for
+`gfx1151` with two build jobs. We reused the Nix SDK and its CMake profile,
+supplied missing crates against `Cargo.lock` and compiled offline with
+empty build and Cargo output directories. No previous objects were used.
+
+The executable matched the original ranked build byte for byte.
+SHA-256 `41684b0abf47382620c124bc9891fb3499bbfa5472c20fac81e4e125f8c9bc3e`.
+The ledger, state declaration and remap barrier tests passed. A separate
+host check verified all 14,336 entries through the compiled ranking code.
+The SDK supplies toolchain paths that a distribution build must provide
+separately. We have not tested that route.
+
+We rechecked all five file hashes and ran the public launcher and HTTP
+client on the Radeon 8060S, one server at a time. Both reported MTP and
+vision. All 18 text requests reached their output limits. Both servers
+also identified a solid red image, for **20 successful calls** in total.
+
+| Profile | Logical slots | Seeded experts | Available RAM at readiness | Text workload |
+| --- | --- | ---: | ---: | --- |
+| Standard 0.46.0 | 2 × 512K | 31.67 GiB | 4.97 GiB | Warmup and three solo/pair rounds, 10/10 |
+| Elastic, ranked | 4 × 768K, one shared 768K pool | 34.00 GiB | 3.83 GiB | Four prompts and an exact repeat, 8/8 |
+
+Standard reused all 6,083 solo and both 1,171-token inputs in rounds
+two and three. Elastic reused 0 of 4,664 tokens on the first batch
+and all 4,664 on the repeat. Client wall time was 24.52 s and 10.84 s,
+respectively, for 1,280 output tokens each. Both profiles used automatic
+expert allocation. This checks the launch and replay paths. The
+[capped ranking comparison](benchmarks/gufo-nano/README.md#which-experts-start-in-memory)
+and the long agent run are separate experiments.
+
 ## Native K384 · 29 December 2026
 
 Reconstructed the [experimental patch](engines/crucible/native-k384/README.md)
